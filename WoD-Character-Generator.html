@@ -300,6 +300,15 @@ select.hsel:focus { outline: 2px solid var(--accent); }
   .col-text { font-size: 10px; }
 }
 
+/* Hover descriptions: large, high-contrast box that follows the mouse. */
+[data-tipcat] { cursor: help; }
+.tipbox {
+  position: fixed; z-index: 50; max-width: 380px; padding: 8px 11px;
+  background: #fff; color: #000; border: 2px solid #000; border-radius: 6px;
+  font-size: 15px; line-height: 1.35; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3); pointer-events: none;
+}
+@media print { .tipbox { display: none !important; } }
+
 </style>
 </head>
 <body>
@@ -434,14 +443,21 @@ window.WOD = (function () {
     return html + `</select>`;
   }
 
-  function renderColumn(col, si, ci) {
+  // Hover descriptions: an element with data-tipcat (and data-tipname, or the value of
+  // its input/select) shows a short description from WOD.DESC (games/desc-*.js).
+  const tip = (cat, name) => (cat ? ` data-tipcat="${esc(cat)}" data-tipname="${esc(name)}"` : "");
+  const COL_CAT = { Backgrounds: "background", Virtues: "virtue", Disciplines: "discipline", Paths: "path", Rituals: "ritual", Merits: "merit", Flaws: "flaw", Gifts: "gift" };
+  const catOf = (s, col) => (s.title === "Attributes" ? "attribute" : s.title === "Abilities" ? "ability" : COL_CAT[col.title.split(" (")[0]] || (col.title.startsWith("Renown") ? "renown" : col.title === "Archid Characteristics" ? "archid" : null));
+
+  function renderColumn(col, si, ci, cat) {
     const path = `${si}.${ci}`;
-    let html = `<div class="col"><h3>${esc(col.title)}</h3>`;
+    const head = col.title.split(" (")[0].split(" — ")[0];
+    let html = `<div class="col"><h3${tip("trait", head)}>${esc(col.title)}</h3>`;
     if (col.items) {
       if (!col.items.length) html += `<p class="empty">None</p>`;
       col.items.forEach(([name, value, max], ii) => {
         const remove = col.removable ? `<button class="remove no-print" data-remove="${path}.${ii}" title="Remove">&times;</button>` : "";
-        html += `<div class="trait${value ? "" : " zero"}"><span class="trait-name">${remove}${esc(name)}</span>${dots(value, max, `${path}.${ii}`)}</div>`;
+        html += `<div class="trait${value ? "" : " zero"}"><span class="trait-name"${tip(cat, name)}>${remove}${esc(name)}</span>${dots(value, max, `${path}.${ii}`)}</div>`;
       });
       const have = col.items.map((x) => x[0]);
       const options = (col.addOptions || []).filter((o) => !have.includes(o));
@@ -451,7 +467,7 @@ window.WOD = (function () {
     if (col.text) html += `<p class="col-text">${esc(col.text)}</p>`;
     if (col.list) {
       html += col.list.length
-        ? `<ul>${col.list.map((x, ii) => `<li><button class="remove no-print" data-remove="${path}.${ii}" title="Remove">&times;</button>${esc(x)}</li>`).join("")}</ul>`
+        ? `<ul>${col.list.map((x, ii) => `<li${tip(cat, x)}><button class="remove no-print" data-remove="${path}.${ii}" title="Remove">&times;</button>${esc(x)}</li>`).join("")}</ul>`
         : `<p class="empty">None</p>`;
       if (col.listOptions || col.allowCustom) {
         const groups = (col.listOptions || []).map((g) => ({ group: g.group, options: g.options.filter((o) => !col.list.includes(o)) }));
@@ -520,7 +536,7 @@ window.WOD = (function () {
     } else if (c.stage === "play") {
       html += `<p class="hint no-print"><strong>Experience mode:</strong> clicking a dot up spends experience points (see the Experience box at the bottom). Tick "Fix mistakes without spending XP" to edit freely.</p>`;
     } else {
-      html += `<p class="hint no-print">Click any dot to change a rating (click the last filled dot to lower it). Click a name below to type over it. Use the <strong>+ Add</strong> boxes to add Gifts, Backgrounds, Merits, Flaws or your own entries.</p>`;
+      html += `<p class="hint no-print">Click any dot to change a rating (click the last filled dot to lower it). Click a name below to type over it. Use the <strong>+ Add</strong> boxes to add Gifts, Backgrounds, Merits, Flaws or your own entries. Rest the mouse on a name to see what it means.</p>`;
     }
 
     html += `<div class="header-grid">`;
@@ -530,14 +546,15 @@ window.WOD = (function () {
       if (opt && c.choices) {
         // A dropdown: changing it re-applies that choice's starting traits.
         const cur = String(c.choices[opt.id] ?? "");
-        html += `<label class="field"><span class="label">${esc(label)}</span><select class="value hsel" data-choice="${esc(opt.id)}">`;
+        html += `<label class="field"${tip("header:" + label, "")}><span class="label">${esc(label)}</span><select class="value hsel" data-choice="${esc(opt.id)}">`;
         html += (opt.choicesFor ? opt.choicesFor(c.choices) : opt.choices).map((ch) => `<option value="${esc(ch)}"${String(ch) === cur ? " selected" : ""}>${esc(String(ch) === cur ? value : ch)}</option>`).join("");
         html += `</select></label>`;
         return;
       }
       const list = choices ? ` list="hdr-list-${i}"` : "";
       const ph = !value && (label === "Name" || label === "Concept") && c.stage === "build" ? ` placeholder="type here"` : "";
-      html += `<label class="field"><span class="label">${esc(label)}</span><input class="value" data-header="${i}" value="${esc(value)}"${list}${ph}>`;
+      const hcat = ["Nature", "Demeanor"].includes(label) ? "archetype" : "header:" + label;
+      html += `<label class="field"${tip(hcat, "")}><span class="label">${esc(label)}</span><input class="value" data-header="${i}" value="${esc(value)}"${list}${ph}>`;
       if (choices) html += `<datalist id="hdr-list-${i}">${choices.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`;
       html += `</label>`;
     });
@@ -545,7 +562,7 @@ window.WOD = (function () {
 
     c.sections.forEach((s, si) => {
       const cls = s.columns.length === 1 ? "cols one" : s.columns.length === 2 ? "cols two" : "cols";
-      html += `<section><h2>${esc(s.title)}</h2><div class="${cls}">${s.columns.map((col, ci) => renderColumn(col, si, ci)).join("")}</div></section>`;
+      html += `<section><h2>${esc(s.title)}</h2><div class="${cls}">${s.columns.map((col, ci) => renderColumn(col, si, ci, catOf(s, col))).join("")}</div></section>`;
     });
 
     html += `<section class="split">`;
@@ -588,6 +605,22 @@ window.WOD = (function () {
   }
 
   // ---------- page wiring ----------
+
+  // ---------- hover descriptions ----------
+  // WOD.DESC = { cat: { name: text }, games: { gameId: { cat: { name: text } } } }, filled in by
+  // games/desc-*.js. Names on the sheet often carry extras ("Lucky (3 pts, WoDS)",
+  // "Call Ghost (Ephemera 1)"), so those are tried with the brackets taken off too.
+  const DESC = { games: {} };
+  function describe(gameId, cat, name) {
+    const norm = (s) => String(s).replace(/[“”"]/g, "").trim();
+    const tries = [name, name.replace(/ \((?:[^()]|\([^()]*\))*\)$/, ""), name.split(" (")[0]].map(norm);
+    const tables = [(DESC.games[gameId] || {})[cat], DESC[cat]].filter(Boolean);
+    for (const t of tables) for (const n of tries) {
+      const hit = Object.keys(t).find((k) => norm(k).toLowerCase() === n.toLowerCase());
+      if (hit) return t[hit];
+    }
+    return null;
+  }
 
   function init() {
     const gameSel = document.getElementById("game");
@@ -947,6 +980,32 @@ window.WOD = (function () {
       changed();
     });
 
+    // The description box follows the mouse over anything tagged with data-tipcat.
+    const tipBox = document.createElement("div");
+    tipBox.className = "tipbox no-print";
+    tipBox.hidden = true;
+    document.body.appendChild(tipBox);
+    sheet.addEventListener("mouseover", (e) => {
+      const el = e.target.closest("[data-tipcat]");
+      if (!el) { tipBox.hidden = true; return; }
+      const field = el.querySelector("input, select");
+      let name = el.dataset.tipname || (field ? field.value : "");
+      if (field && field.tagName === "SELECT") name = field.options[field.selectedIndex].text;
+      const text = name && describe(currentGame().id, el.dataset.tipcat, name);
+      if (!text) { tipBox.hidden = true; return; }
+      tipBox.innerHTML = `<strong>${esc(name.split(" (")[0].replace(/[“”]/g, ""))}</strong><br>${esc(text)}`;
+      tipBox.hidden = false;
+    });
+    sheet.addEventListener("mousemove", (e) => {
+      if (tipBox.hidden) return;
+      const w = tipBox.offsetWidth, h = tipBox.offsetHeight;
+      const x = e.clientX + 16 + w > innerWidth ? e.clientX - w - 12 : e.clientX + 16;
+      const y = e.clientY + 18 + h > innerHeight ? e.clientY - h - 12 : e.clientY + 18;
+      tipBox.style.left = `${Math.max(4, x)}px`;
+      tipBox.style.top = `${Math.max(4, y)}px`;
+    });
+    sheet.addEventListener("mouseleave", () => (tipBox.hidden = true));
+
     sheet.addEventListener("input", (e) => {
       const f = e.target.closest("[data-header]");
       if (!f) return;
@@ -1013,7 +1072,7 @@ window.WOD = (function () {
     }
   }
 
-  return { random, registerGame, renderSheet, init, games, startXp, xpTotals };
+  return { random, registerGame, renderSheet, init, games, startXp, xpTotals, DESC, describe };
 })();
 
 </script>
@@ -4332,6 +4391,369 @@ WOD.fera = (function () {
     recompute,
     afterFill,
   });
+})();
+
+</script>
+  <script>
+/*
+  Hover descriptions shared by every game: short summaries in our own words (never
+  the books' text). Game-specific ones live in desc-<game>.js under WOD.DESC.games.
+  Categories: archetype, attribute, ability, background, virtue, discipline, trait
+  (column headings), merit, flaw, path, ritual, gift, header:<label>.
+*/
+(function () {
+  const D = WOD.DESC;
+  const add = (cat, entries) => (D[cat] = Object.assign(D[cat] || {}, entries));
+
+  add("archetype", {
+    Architect: "Builds something that will last: a family, a business, a cause. Regains Willpower when something lasting comes of their work.",
+    Autocrat: "Wants control and takes charge. Regains Willpower when they gain power over a group or situation.",
+    "Bon Vivant": "Lives for pleasure and good times. Regains Willpower when they truly enjoy themselves.",
+    Bravo: "A bully who enjoys being feared. Regains Willpower when they get their way through force or intimidation.",
+    Caregiver: "Looks after others. Regains Willpower when they protect or comfort someone.",
+    Celebrant: "Passionate about one pursuit or cause. Regains Willpower when they pursue that passion.",
+    Competitor: "Everything is a contest to win. Regains Willpower when they come out on top.",
+    Conformist: "Follows the group and supports its leader. Regains Willpower when the group succeeds thanks to them.",
+    Conniver: "Gets others to do the work through tricks and schemes. Regains Willpower when a manipulation pays off.",
+    Curmudgeon: "Bitter and critical of everything. Regains Willpower when something goes wrong just as they predicted.",
+    Deviant: "Rejects society's norms on purpose. Regains Willpower when they flout convention and get away with it.",
+    Director: "Hates chaos and organizes everyone. Regains Willpower when a plan they directed works.",
+    Fanatic: "Utterly devoted to a cause. Regains Willpower when they advance it.",
+    Gallant: "A flamboyant show-off who loves attention. Regains Willpower when they impress people.",
+    Judge: "Weighs facts and settles disputes. Regains Willpower when they solve a problem or bring fair judgment.",
+    Loner: "Prefers to be alone and on their own terms. Regains Willpower when they succeed without help.",
+    Martyr: "Suffers for others or a cause. Regains Willpower when their sacrifice helps someone.",
+    Masochist: "Tests their limits through pain and hardship. Regains Willpower when they endure suffering.",
+    Monster: "Embraces being a creature of darkness. Regains Willpower when they do something truly wicked.",
+    Penitent: "Seeks to make up for past wrongs. Regains Willpower when they atone in some way.",
+    Perfectionist: "Demands that everything be done right. Regains Willpower when a task is done flawlessly.",
+    Rebel: "Fights authority and the rules. Regains Willpower when they defy authority successfully.",
+    Rogue: "Looks out for number one. Regains Willpower when their selfishness pays off without hurting them.",
+    Survivor: "Endures no matter what. Regains Willpower when they come through a bad situation.",
+    "Thrill-Seeker": "Lives for danger and excitement. Regains Willpower when they pull off something risky.",
+    Traditionalist: "Holds to the old ways. Regains Willpower when tradition is upheld or proves its worth.",
+    Visionary: "Sees beyond the everyday and seeks something greater. Regains Willpower when others are inspired by their vision.",
+    // New in World of Darkness: Sorcerer
+    Crackerjack: "Brilliant at what they do and loves the spotlight. Regains Willpower on an outstanding roll or stunt against the odds.",
+    Renunciate: "Walked away from an old life that won't let go. Regains Willpower when they shrug off a reminder of that past without trouble.",
+    Sage: "Wise and learned; people come for advice. Regains Willpower when their knowledge helps someone or they uncover obscure lore.",
+    Sensualist: "Hungry for new sensations. Regains Willpower when they savour some new, exciting experience.",
+    Supplicant: "Serves a god, spirit or other patron. Regains Willpower when they advance the patron's aims without endangering themselves.",
+    Theorist: "Has a grand theory that explains everything. Regains Willpower when an observation based on the theory comes true.",
+  });
+
+  add("attribute", {
+    Strength: "Raw physical power: lifting, hitting hard, damage in close combat.",
+    Dexterity: "Speed, agility and coordination: dodging, shooting, fine hand work.",
+    Stamina: "Toughness and endurance: resisting damage, poison, fatigue.",
+    Charisma: "Natural charm and presence; how much people like and follow you.",
+    Manipulation: "Getting people to do what you want: persuading, lying, bargaining.",
+    Appearance: "Looks and first impressions.",
+    Perception: "Noticing things: alertness, awareness of the world around you.",
+    Intelligence: "Memory, reasoning and knowledge.",
+    Wits: "Quick thinking and reacting fast to surprises.",
+  });
+
+  add("ability", {
+    // Talents
+    Alertness: "Noticing what's going on around you; spotting danger or anything unusual.",
+    Athletics: "Running, jumping, climbing, swimming, throwing and sports.",
+    Awareness: "Sensing the supernatural: magic, spirits, auras and strange happenings.",
+    Brawl: "Unarmed fighting: punches, kicks, grapples (and claws and bites for shapeshifters).",
+    Dodge: "Getting out of the way of attacks, from fists to bullets.",
+    Empathy: "Understanding how others feel and telling when they're lying.",
+    Expression: "Getting ideas across in words or art: writing, poetry, speeches.",
+    Instruction: "Teaching others skills and knowledge.",
+    Intimidation: "Scaring people into doing what you want, subtly or openly.",
+    Intuition: "Gut feelings and hunches about people and situations that turn out right.",
+    Leadership: "Getting people to follow you and keeping them together.",
+    Masquerade: "Ghouls: passing yourself off as a vampire. Revenants can't start with it.",
+    "Primal-Urge": "Shapeshifters: instinct and the beast within; changing form quickly and sensing as an animal.",
+    Streetwise: "Knowing the streets: gangs, rumours, buying illegal things, fitting in.",
+    Subterfuge: "Deceiving people, spotting deception, and keeping secrets.",
+    Flight: "Winged shapeshifters: flying skill, from manoeuvres to staying in the air in bad weather.",
+    // Skills
+    "Animal Ken": "Understanding, calming and training animals.",
+    Crafts: "Making and repairing things by hand: carpentry, mechanics, art.",
+    Drive: "Driving vehicles well, including chases and bad conditions.",
+    Etiquette: "Good manners and knowing how to behave in any society.",
+    Firearms: "Using guns: shooting, care and knowledge of weapons.",
+    Melee: "Fighting with hand weapons: knives, clubs, swords.",
+    Meditation: "Calming the mind and focusing; useful for spellcasting and resisting stress.",
+    Performance: "Acting, singing, dancing or playing music for an audience.",
+    Research: "Finding information in libraries, archives and databases.",
+    Security: "Locks, alarms and security systems: getting past them or setting them up.",
+    Stealth: "Moving quietly and staying hidden.",
+    Survival: "Living off the land: shelter, food, tracking, finding your way.",
+    Technology: "Electronics and modern machines: repair, building and using them.",
+    // Knowledges
+    Academics: "Book learning: history, the arts, humanities.",
+    Computer: "Using, programming and hacking computers.",
+    Cosmology: "Knowledge of the spirit worlds and how the Umbra is laid out. Sorcerers can't go above 2 without a mage or Garou teacher.",
+    Culture: "Understanding other cultures, customs and beliefs.",
+    Enigmas: "Solving riddles, puzzles and mysteries.",
+    Finance: "Money, business and markets.",
+    Investigation: "Searching for clues and solving crimes.",
+    Law: "Legal knowledge: courts, police procedure, rights.",
+    Linguistics: "Knowing other languages; each dot is another language.",
+    Lore: "Sorcerer: knowledge of one hidden subject (a magical society, a kind of supernatural creature...).",
+    Medicine: "First aid, diagnosis and treating injuries and illness.",
+    Occult: "Knowledge of the occult, mysticism, superstition and magic.",
+    Politics: "How politics works: who holds power and how to influence it.",
+    Rituals: "Shapeshifters: knowing how to perform rites.",
+    Science: "Physics, chemistry, biology and the other sciences.",
+    Steward: "Ghouls: running a household and keeping up with your master's affairs.",
+    "Vampire Lore": "Ghouls: what you know about vampires, from the clans to local politics.",
+  });
+
+  add("background", {
+    Allies: "Friends and helpers who will assist you.",
+    Ancestors: "Shapeshifters: calling on the memories and advice of ancestors' spirits.",
+    Arcane: "You're hard to notice, remember or track. Adds to Stealth and makes you harder to find.",
+    Contacts: "People who pass you information.",
+    "Den-Realm": "Bastet: a personal den in the spirit world.",
+    Domitor: "Ghouls: the vampire master you're bound to. Higher means an older master, more Discipline potential, but less care for you.",
+    Fame: "How well known you are to the public.",
+    Familiar: "Sorcerer: a minor spirit or clever animal companion that helps and advises you, and wants things in return.",
+    Fetish: "Shapeshifters: a magical item with a spirit bound into it.",
+    Generation: "Vampires: how close you are to Caine. Each dot lowers your generation, raising your blood pool and how high Traits can go.",
+    Herd: "Vampires: people you can feed from safely.",
+    Influence: "Pull in human society: politics, business, police and so on.",
+    Jamak: "Bastet: an animal-spirit companion.",
+    Kinfolk: "Shapeshifters: human or animal relatives who know your secret and help you.",
+    Library: "Sorcerer: a collection of books and lore; can save experience when learning Knowledges and Paths.",
+    Mentor: "A teacher who guides and helps you.",
+    Mnesis: "Mokolé: ancestral memories you can draw on.",
+    "Pure Breed": "Shapeshifters: noble ancestry other shapeshifters respect.",
+    Relic: "Sorcerer: an item with supernatural power.",
+    Resources: "Money, property and income.",
+    Retainers: "Loyal servants or followers.",
+    Rites: "Shapeshifters: rites you know when you start.",
+    Sanctuary: "Sorcerer: a hidden workshop for your magic, warded against intruders.",
+    Secrets: "Bastet: secrets you've learned and can trade.",
+    Status: "Your standing among your own kind.",
+    Totem: "Shapeshifters: your pack's or group's patron spirit.",
+    Trinket: "Bastet: a minor magical item.",
+    "Umbral Glade": "A place of your own in the spirit world.",
+    Wallow: "Mokolé: a sacred wallow, a place of power that you guard.",
+  });
+
+  add("virtue", {
+    Conscience: "Telling right from wrong; resisting guilt and the slide away from Humanity.",
+    "Self-Control": "Keeping your urges in check; resisting frenzy.",
+    Courage: "Facing fear, fire and sunlight. Starting Willpower equals Courage.",
+    Callousness: "Path followers: indifference to suffering, in place of Conscience.",
+    Instincts: "Path followers: riding the Beast instead of fighting it, in place of Self-Control.",
+    Morale: "Path followers: courage drawn from conviction. Starting Willpower equals Morale.",
+  });
+
+  add("discipline", {
+    Animalism: "Speaking to and commanding animals, and calming the Beast.",
+    "Assamite Sorcery": "The Assamite sorcerers' blood magic, with its own paths and rituals.",
+    Auspex: "Heightened senses, reading auras and minds, seeing what's hidden.",
+    Celerity: "Supernatural speed: extra actions and faster reactions.",
+    Chimerstry: "Ravnos illusions that fool the senses.",
+    Dementation: "Malkavian madness passed on to others' minds.",
+    Dominate: "Commanding and changing others' minds with your gaze and voice.",
+    Fortitude: "Supernatural toughness: soaking damage, even fire and sunlight.",
+    Necromancy: "Giovanni death magic: speaking to and controlling the dead.",
+    Obfuscate: "Hiding in plain sight: being unseen or unnoticed, changing your face.",
+    Obtenebration: "Lasombra control of shadow and darkness.",
+    Potence: "Supernatural strength.",
+    Presence: "Supernatural charm and awe: attracting, frightening or commanding crowds.",
+    Protean: "Gangrel shapechanging: claws, night sight, wolf and bat forms, sinking into earth.",
+    Quietus: "Assamite assassination: silence and poisonous blood.",
+    Serpentis: "Setite serpent powers: hypnotic gaze, snake form.",
+    Thaumaturgy: "Tremere blood magic: paths and rituals.",
+    Vicissitude: "Tzimisce flesh-shaping: sculpting flesh and bone.",
+  });
+
+  // Column headings (hover the heading).
+  add("trait", {
+    Physical: "Strength, Dexterity and Stamina.",
+    Social: "Charisma, Manipulation and Appearance.",
+    Mental: "Perception, Intelligence and Wits.",
+    Talents: "Things you can do naturally without training.",
+    Skills: "Things you learned through training or practice.",
+    Knowledges: "Things you learned through study.",
+    Backgrounds: "Your resources, connections and advantages outside your own body and mind.",
+    Willpower: "Your drive and self-control. Spend a point for an automatic success or to resist control.",
+    Rage: "Shapeshifters: fury. Spend for extra actions; risks frenzy.",
+    Gnosis: "Shapeshifters: spiritual connection. Used for Gifts, fetishes and stepping sideways.",
+    Humanity: "Vampires: how much of your humanity remains. Low Humanity makes you more monstrous.",
+    "Humanity / Path": "Your morality: Humanity, or a Path of Enlightenment for Sabbat-raised characters.",
+    "Blood Pool": "The vitae in your body, used for Disciplines, healing and boosting Physical Attributes.",
+    Virtues: "Your moral character; they set starting Humanity (or Path) and Willpower.",
+    Disciplines: "Supernatural powers of the blood.",
+    Paths: "Hedge magic, each Path an area of magic. Your primary Path must be your highest.",
+    Rituals: "Specific spells bought on top of the Paths; 3 points each.",
+    Merits: "Special advantages; cost freebie points.",
+    Flaws: "Drawbacks that give extra freebie points (up to 7).",
+    Gifts: "Shapeshifters: spirit-taught powers.",
+    Renown: "Your reputation among your own kind; it decides your Rank.",
+    Casting: "How a hedge magic spell is rolled.",
+    Counterspells: "Defensive magic against other people's spells.",
+  });
+})();
+
+</script>
+  <script>
+/* Hover descriptions for Ghouls, summarized in our own words from Ghouls: Fatal Addiction. */
+(function () {
+  const VM = "Vicissitude Modification: ";
+  const merits = {
+    "Pale Aura": "Your aura looks like a vampire's; Kindred reading it assume you're one of them.",
+    "Blood Flaw Immunity": "You don't pick up the clan weaknesses of the vampires whose blood you drink.",
+    "Benevolent Domitor": "Needs the Domitor Background. Your master is genuinely fond of you and doesn't risk your life lightly.",
+    Kinfolk: "Werewolf blood in your family and still on good terms with them; they help when they can. Usually for independents.",
+    "Supernatural Companion": "A non-vampire supernatural friend (werewolf, ghost, mage...) who helps when they can.",
+    "True Gypsy": "True Rom blood: you can learn Gypsy-only powers. Not for revenants.",
+    Unbondable: "Vampire blood can never Blood Bond you.",
+    "Virulent Strike": "One of your attacks does aggravated damage to supernatural creatures. Storyteller's approval needed.",
+    [VM + "Circular Vision"]: "An eye moved to the back of your head: wider view, but poor depth perception. Requires the Monstrous Flaw.",
+    [VM + "Fangs"]: "Sharpened teeth: you can bite, but lose 2 dice on Manipulation that isn't about scaring people.",
+    [VM + "Digestive Modifications"]: "You can digest anything organic; +2 Stamina against swallowed poisons.",
+    [VM + "Spurs"]: "Bone spurs to slash with (Strength + 2), hard to hide: −3 dice on Social rolls except intimidation.",
+    [VM + "Carapace"]: "Bony plates: +2 soak dice. Requires the Monstrous Flaw.",
+    [VM + "Patagia"]: "Skin flaps to glide on and hollow bones: −1 soak against blunt damage. Requires the Monstrous Flaw.",
+  };
+  const flaws = {
+    "Artificially Aged": "Revenants: fleshcrafted to look adult while still immature. Frenzy comes easily; −1 die on subtle Social rolls.",
+    "Domitor Pariah": "Your master is hated by the local Kindred; you'll be given more to do, and you're in danger if found out.",
+    "Romantic Notions": "You think ghouldom is pure love. Your Willpower counts as 2 lower against your domitor's (or the Sabbat's) Dominate and Presence.",
+    "Vitae Sink": "You burn through vitae: you must drink every two weeks instead of monthly, or lose your powers.",
+    Kinfolk: "Werewolf family who see you as a threat and want you cured or dead. Not for revenants.",
+  };
+  const types = {
+    Vassal: "Blood Bound to a vampire master who keeps them supplied with vitae. The usual kind of ghoul.",
+    Independent: "No master. Gets vitae by bargaining, stealing or hunting vampires, and starts with less blood.",
+    "Revenant: Bratovitch": "Brutal hunters and hound breeders who serve the Tzimisce; they frenzy as easily as Brujah.",
+    "Revenant: Grimaldi": "The most human-seeming family; they cover up Sabbat activity in mortal society. Bound to Sabbat bishops.",
+    "Revenant: Obertus": "Reclusive scholars chasing forbidden knowledge; each is obsessed with one goal at a time.",
+    "Revenant: Zantosa": "Rich, decadent hedonists, easily addicted to the pleasures they chase.",
+  };
+  const morality = {
+    Humanity: "Ordinary human morality; most ghouls keep it.",
+    "Path of Caine": "Studying the vampire condition and Caine's legacy to rise above the Beast.",
+    "Path of Cathari": "Indulging every desire; pleasure and excess as a way of life.",
+    "Path of Death and the Soul": "Cold study of death and what lies beyond it.",
+    "Path of Evil Revelations": "Infernalist service to dark powers. Rarely tolerated.",
+    "Path of the Feral Heart": "Embracing the predator within, like an animal.",
+    "Path of Harmony": "Balance with the natural order, including the need to feed.",
+    "Path of Honorable Accord": "A code of honour, loyalty and keeping one's word.",
+    "Path of Lilith": "Seeking enlightenment through pain, following Lilith's teachings.",
+    "Path of Night": "Seeing oneself as a damned instrument of God's will, spreading fear.",
+    "Path of Power and the Inner Voice": "Seizing power and command; the strong should rule.",
+  };
+  WOD.DESC.games.ghoul = { merit: merits, flaw: flaws, "header:Ghoul type": types, "header:Morality": morality };
+})();
+
+</script>
+  <script>
+/* Hover descriptions for Sorcerer, summarized in our own words from World of Darkness: Sorcerer. */
+(function () {
+  const paths = {
+    Alchemy: "Magical chemistry: transmuting substances and brewing alchemical preparations.",
+    Conjuration: "Moving objects from place to place by magic, or making them move on command.",
+    Conveyance: "Moving yourself across great distances by magic.",
+    Cursing: "Bringing misfortune or harm to a chosen victim.",
+    Divination: "Seeing the future or uncovering the hidden past.",
+    Enchantment: "Making minor talismans and charmed items.",
+    Ephemera: "Dealing with the spirit world: contacting, warding off and bargaining with ghosts and nature spirits.",
+    Fascination: "Charms and compulsions that sway other people's minds.",
+    Healing: "Restoring a body's health by magic.",
+    Hellfire: "Calling up fire or other harmful elements.",
+    "Herbalism/Brewing": "The magic of plants: potions, salves and brews.",
+    Shadows: "Black magic that shapes shadows to your will.",
+    Shapeshifting: "Changing your own form, or transforming others.",
+    "Summoning, Binding and Warding (Material)": "Calling creatures of the material world to you (including some supernatural ones), binding them to service and warding against them. Needs a Ritual for each kind of creature. Only five levels.",
+    "Summoning, Binding and Warding (Daimonic)": "The same arts for beings of the higher planes: demons, angels and their like. Needs a Ritual for each kind of being. Only five levels.",
+    Weathercraft: "Changing the local weather.",
+  };
+  const rituals = {
+    "Counterspell vs. magic: Normal": "Instantly blocks a spell aimed at you: Wits + Occult (diff. 8), each success cancels one of the attacker's.",
+    "Counterspell vs. magic: Unweaving": "Undoes someone else's enchantment: Intelligence + Occult (diff. 8). You need a dot in the caster's Path.",
+    "Counterspell vs. magic: Warding": "Prepares a protected area (a small circle up to a room). Rival spells must beat the successes you built up.",
+    "Counterspell vs. spirit powers: Normal": "Like the normal counterspell, but against spirit powers: Gifts, Charms and Arcanoi.",
+    "Counterspell vs. spirit powers: Unweaving": "Like the unweaving counterspell, but against spirit powers.",
+    "Counterspell vs. spirit powers: Warding": "Like the warding counterspell, but against spirit powers.",
+    "Call Ghost": "Ephemera 1: call out to a ghost to make contact.",
+    Ward: "Ephemera 1: keep ghosts out of an area for a time (Willpower roll, diff. 7, and a Willpower point).",
+    Forbiddence: "Ephemera 1: drive a ghost away from where you are (Willpower roll, diff. 7).",
+    "See Ghost": "Ephemera 2: see ghosts that are present.",
+    "Call Naturae": "Ephemera 2: call out to a nature spirit.",
+    "See Naturae": "Ephemera 2: see nature spirits that are present.",
+    Seal: "Ephemera 2: ward an area against nature spirits.",
+    Banishment: "Ephemera 2: drive a nature spirit away.",
+    Gossip: "Ephemera 3: spread word among the spirits you deal with.",
+    Dolor: "Ephemera 3: attack a nature spirit with your will, wearing down its Power (Wits + Enigmas).",
+    Grasp: "Ephemera 4: become a Fetter for a chosen ghost for seven days.",
+    Command: "Ephemera 4: order a minor nature spirit to do one task and be obeyed.",
+    "Deny the Veil (Shadowlands)": "Ephemera 4: see into the Shadowlands, the land of the dead.",
+    "Deny the Veil (Penumbra)": "Ephemera 4: see into the Penumbra, the spirit world next to ours.",
+    "Distant Call": "Ephemera 5: try to speak briefly with someone who has passed on to an afterlife.",
+  };
+  const societies = {
+    "Ancient Order of the Aeon Rite": "Scholarly ritual magicians of the Western tradition: careful, symbolic High Ritual. Usually educated and wealthy.",
+    Balamob: "Mayan-descended shamans tied to jaguar spirits; offerings, chants and celestial timing. Many are shapeshifters.",
+    "Nephite Priesthood": "Mormon-rooted prophets awaiting the end times; magic through fervent prayer. Men only.",
+    "Thal'hun": "Sorcerers who work magic through sound and vibration, following an alien teacher's science.",
+    Uzoma: "West African-rooted spirit workers: possession, healing, charms and storms.",
+    "Asatru Futhark": "A small Norse rune-magic group with a dangerous, fanatical streak.",
+    "Dozen Priests of the Pythian Order": "An ancient Greek order of oracles, now only a handful of very old priests.",
+    Fenian: "Irish witches with shapeshifting blood; Shapeshifting is their required affinity.",
+    "Mogen Ha Chav": "Kabbalistic protectors of the world's hidden righteous, with a great occult library.",
+    "Seven Thunders": "Christian prophets of Armageddon who wield True Faith against magic.",
+    "Dreamers of the Silver Portal": "Dream magicians who travel and work their arts through dreams.",
+    "None (solitary)": "No society: a self-taught magician who can study any Path.",
+    Vagabond: "House addition (not from the book): never joined a society, taught by a mentor; any Paths and Rituals. Takes at least 1 dot of Mentor.",
+  };
+  const merits = {
+    "Light Sleeper": "Function well on four hours' sleep and wake quickly if something happens.",
+    Loyalty: "Devoted to a person, group or cause; bonus Willpower against attempts to make you betray it.",
+    "Soothing Voice": "A calm, entrancing voice: two extra dice (or −2 difficulty) when your voice is the point.",
+    "Burning Aura": "Your aura blazes; people and spirits who sense it are drawn to you or wary of you.",
+    Hideaway: "A secret place no one can trace to you, stocked for a two-week stay.",
+    "Clear Sighted": "Illusions don't fool you easily: a Perception + Alertness roll to see through them.",
+    "Faerie Companion": "A changeling friend who helps you and can teach fae Abilities, but wants something back.",
+    Lucky: "Three times per story, re-roll a failed or botched roll.",
+    Nightsight: "See in near-darkness as well as on a cloudy day; sudden bright light dazzles you.",
+    "Special Friend": "A supernatural friend (vampire, werecat, mage, ghost...) who watches your back.",
+    Unbondable: "Vampire blood can never Blood Bond you. Costs double (6) with the Ghoul Merit.",
+    "Fae Blood": "Faerie heritage: you can walk in the Dreaming and learn minor cantrips.",
+    "Iron Will": "Very hard to mind-control; resist Domination, Mind magic and the like.",
+    Precognition: "Occasional glimpses of the future; +2 dice to Divination.",
+    "Prophetic Ability": "Visions and signs come to you when they will, hinting at the future or hidden truths.",
+    "Shapechanger Kin": "Related to a shapeshifter: immune to the Delirium and on good terms with their kind.",
+    Immortal: "Magic lets you live for centuries and resist fatal disease.",
+    "Immortal (can rise from death)": "The stronger version: you recover from anything that doesn't destroy your body, except one chosen doom.",
+    Ghoul: "You drank vampire blood: slow aging, extra Strength success and damage, 1 dot Vampire Lore. Must keep drinking it.",
+    "Path Natural": "A gift for one Path: pay ¾ of the experience cost for its levels and Rituals.",
+    "Spirit Guide": "A friendly spirit offers advice, messages and, rarely, help.",
+    Totem: "A great spirit favours you; you may learn Gifts from it, but it expects service.",
+  };
+  const flaws = {
+    "Compulsive Speech": "You talk too much and too freely; 1 point if occasional, 2 if you're rude to everyone.",
+    Echoes: "Folklore's protections work against you, from souring milk (1) to salt and nails hurting you (5).",
+    Rival: "A sorcerous rival tries to unseat you; worth more the stronger and more frequent they are.",
+    "Supernatural Enemy": "A powerful being has a grudge against you.",
+    "Hero Worship": "You revere someone (often your mentor); it's hard to disobey them or admit they're wrong.",
+    "Isolated Upbringing": "Raised inside a magical community: +1 Social difficulty with outsiders.",
+    "Offensive to Animals": "Animals dislike you: +2 difficulty when dealing with them.",
+    "Otherworldly Taint": "Something uncanny about you that unsettles people; occultists can recognize it.",
+    Aging: "Lower one Physical Attribute by 1. Once per decade past 40.",
+    Gesa: "A magical taboo or commandment; breaking it brings disaster. Worth more the easier it is to break.",
+    Bound: "You owe a powerful entity a big favour, and it will collect.",
+    "Path Inept": "Bad at one Path: its experience costs are 1¼ times normal.",
+  };
+  WOD.DESC.games.sorcerer = {
+    path: paths,
+    ritual: rituals,
+    merit: merits,
+    flaw: flaws,
+    "header:Society": societies,
+    "header:Primary Path": paths,
+  };
 })();
 
 </script>

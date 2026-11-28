@@ -114,14 +114,21 @@ window.WOD = (function () {
     return html + `</select>`;
   }
 
-  function renderColumn(col, si, ci) {
+  // Hover descriptions: an element with data-tipcat (and data-tipname, or the value of
+  // its input/select) shows a short description from WOD.DESC (games/desc-*.js).
+  const tip = (cat, name) => (cat ? ` data-tipcat="${esc(cat)}" data-tipname="${esc(name)}"` : "");
+  const COL_CAT = { Backgrounds: "background", Virtues: "virtue", Disciplines: "discipline", Paths: "path", Rituals: "ritual", Merits: "merit", Flaws: "flaw", Gifts: "gift" };
+  const catOf = (s, col) => (s.title === "Attributes" ? "attribute" : s.title === "Abilities" ? "ability" : COL_CAT[col.title.split(" (")[0]] || (col.title.startsWith("Renown") ? "renown" : col.title === "Archid Characteristics" ? "archid" : null));
+
+  function renderColumn(col, si, ci, cat) {
     const path = `${si}.${ci}`;
-    let html = `<div class="col"><h3>${esc(col.title)}</h3>`;
+    const head = col.title.split(" (")[0].split(" — ")[0];
+    let html = `<div class="col"><h3${tip("trait", head)}>${esc(col.title)}</h3>`;
     if (col.items) {
       if (!col.items.length) html += `<p class="empty">None</p>`;
       col.items.forEach(([name, value, max], ii) => {
         const remove = col.removable ? `<button class="remove no-print" data-remove="${path}.${ii}" title="Remove">&times;</button>` : "";
-        html += `<div class="trait${value ? "" : " zero"}"><span class="trait-name">${remove}${esc(name)}</span>${dots(value, max, `${path}.${ii}`)}</div>`;
+        html += `<div class="trait${value ? "" : " zero"}"><span class="trait-name"${tip(cat, name)}>${remove}${esc(name)}</span>${dots(value, max, `${path}.${ii}`)}</div>`;
       });
       const have = col.items.map((x) => x[0]);
       const options = (col.addOptions || []).filter((o) => !have.includes(o));
@@ -131,7 +138,7 @@ window.WOD = (function () {
     if (col.text) html += `<p class="col-text">${esc(col.text)}</p>`;
     if (col.list) {
       html += col.list.length
-        ? `<ul>${col.list.map((x, ii) => `<li><button class="remove no-print" data-remove="${path}.${ii}" title="Remove">&times;</button>${esc(x)}</li>`).join("")}</ul>`
+        ? `<ul>${col.list.map((x, ii) => `<li${tip(cat, x)}><button class="remove no-print" data-remove="${path}.${ii}" title="Remove">&times;</button>${esc(x)}</li>`).join("")}</ul>`
         : `<p class="empty">None</p>`;
       if (col.listOptions || col.allowCustom) {
         const groups = (col.listOptions || []).map((g) => ({ group: g.group, options: g.options.filter((o) => !col.list.includes(o)) }));
@@ -200,7 +207,7 @@ window.WOD = (function () {
     } else if (c.stage === "play") {
       html += `<p class="hint no-print"><strong>Experience mode:</strong> clicking a dot up spends experience points (see the Experience box at the bottom). Tick "Fix mistakes without spending XP" to edit freely.</p>`;
     } else {
-      html += `<p class="hint no-print">Click any dot to change a rating (click the last filled dot to lower it). Click a name below to type over it. Use the <strong>+ Add</strong> boxes to add Gifts, Backgrounds, Merits, Flaws or your own entries.</p>`;
+      html += `<p class="hint no-print">Click any dot to change a rating (click the last filled dot to lower it). Click a name below to type over it. Use the <strong>+ Add</strong> boxes to add Gifts, Backgrounds, Merits, Flaws or your own entries. Rest the mouse on a name to see what it means.</p>`;
     }
 
     html += `<div class="header-grid">`;
@@ -210,14 +217,15 @@ window.WOD = (function () {
       if (opt && c.choices) {
         // A dropdown: changing it re-applies that choice's starting traits.
         const cur = String(c.choices[opt.id] ?? "");
-        html += `<label class="field"><span class="label">${esc(label)}</span><select class="value hsel" data-choice="${esc(opt.id)}">`;
+        html += `<label class="field"${tip("header:" + label, "")}><span class="label">${esc(label)}</span><select class="value hsel" data-choice="${esc(opt.id)}">`;
         html += (opt.choicesFor ? opt.choicesFor(c.choices) : opt.choices).map((ch) => `<option value="${esc(ch)}"${String(ch) === cur ? " selected" : ""}>${esc(String(ch) === cur ? value : ch)}</option>`).join("");
         html += `</select></label>`;
         return;
       }
       const list = choices ? ` list="hdr-list-${i}"` : "";
       const ph = !value && (label === "Name" || label === "Concept") && c.stage === "build" ? ` placeholder="type here"` : "";
-      html += `<label class="field"><span class="label">${esc(label)}</span><input class="value" data-header="${i}" value="${esc(value)}"${list}${ph}>`;
+      const hcat = ["Nature", "Demeanor"].includes(label) ? "archetype" : "header:" + label;
+      html += `<label class="field"${tip(hcat, "")}><span class="label">${esc(label)}</span><input class="value" data-header="${i}" value="${esc(value)}"${list}${ph}>`;
       if (choices) html += `<datalist id="hdr-list-${i}">${choices.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`;
       html += `</label>`;
     });
@@ -225,7 +233,7 @@ window.WOD = (function () {
 
     c.sections.forEach((s, si) => {
       const cls = s.columns.length === 1 ? "cols one" : s.columns.length === 2 ? "cols two" : "cols";
-      html += `<section><h2>${esc(s.title)}</h2><div class="${cls}">${s.columns.map((col, ci) => renderColumn(col, si, ci)).join("")}</div></section>`;
+      html += `<section><h2>${esc(s.title)}</h2><div class="${cls}">${s.columns.map((col, ci) => renderColumn(col, si, ci, catOf(s, col))).join("")}</div></section>`;
     });
 
     html += `<section class="split">`;
@@ -268,6 +276,22 @@ window.WOD = (function () {
   }
 
   // ---------- page wiring ----------
+
+  // ---------- hover descriptions ----------
+  // WOD.DESC = { cat: { name: text }, games: { gameId: { cat: { name: text } } } }, filled in by
+  // games/desc-*.js. Names on the sheet often carry extras ("Lucky (3 pts, WoDS)",
+  // "Call Ghost (Ephemera 1)"), so those are tried with the brackets taken off too.
+  const DESC = { games: {} };
+  function describe(gameId, cat, name) {
+    const norm = (s) => String(s).replace(/[“”"]/g, "").trim();
+    const tries = [name, name.replace(/ \((?:[^()]|\([^()]*\))*\)$/, ""), name.split(" (")[0]].map(norm);
+    const tables = [(DESC.games[gameId] || {})[cat], DESC[cat]].filter(Boolean);
+    for (const t of tables) for (const n of tries) {
+      const hit = Object.keys(t).find((k) => norm(k).toLowerCase() === n.toLowerCase());
+      if (hit) return t[hit];
+    }
+    return null;
+  }
 
   function init() {
     const gameSel = document.getElementById("game");
@@ -627,6 +651,32 @@ window.WOD = (function () {
       changed();
     });
 
+    // The description box follows the mouse over anything tagged with data-tipcat.
+    const tipBox = document.createElement("div");
+    tipBox.className = "tipbox no-print";
+    tipBox.hidden = true;
+    document.body.appendChild(tipBox);
+    sheet.addEventListener("mouseover", (e) => {
+      const el = e.target.closest("[data-tipcat]");
+      if (!el) { tipBox.hidden = true; return; }
+      const field = el.querySelector("input, select");
+      let name = el.dataset.tipname || (field ? field.value : "");
+      if (field && field.tagName === "SELECT") name = field.options[field.selectedIndex].text;
+      const text = name && describe(currentGame().id, el.dataset.tipcat, name);
+      if (!text) { tipBox.hidden = true; return; }
+      tipBox.innerHTML = `<strong>${esc(name.split(" (")[0].replace(/[“”]/g, ""))}</strong><br>${esc(text)}`;
+      tipBox.hidden = false;
+    });
+    sheet.addEventListener("mousemove", (e) => {
+      if (tipBox.hidden) return;
+      const w = tipBox.offsetWidth, h = tipBox.offsetHeight;
+      const x = e.clientX + 16 + w > innerWidth ? e.clientX - w - 12 : e.clientX + 16;
+      const y = e.clientY + 18 + h > innerHeight ? e.clientY - h - 12 : e.clientY + 18;
+      tipBox.style.left = `${Math.max(4, x)}px`;
+      tipBox.style.top = `${Math.max(4, y)}px`;
+    });
+    sheet.addEventListener("mouseleave", () => (tipBox.hidden = true));
+
     sheet.addEventListener("input", (e) => {
       const f = e.target.closest("[data-header]");
       if (!f) return;
@@ -693,5 +743,5 @@ window.WOD = (function () {
     }
   }
 
-  return { random, registerGame, renderSheet, init, games, startXp, xpTotals };
+  return { random, registerGame, renderSheet, init, games, startXp, xpTotals, DESC, describe };
 })();
