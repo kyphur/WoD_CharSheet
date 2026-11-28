@@ -295,8 +295,9 @@ select.hsel:focus { outline: 2px solid var(--accent); }
 
 /* Hover descriptions: large, high-contrast box that follows the mouse. */
 [data-tipcat] { cursor: help; }
+.tipbox[hidden] { display: none; }
 .tipbox {
-  position: fixed; z-index: 50; max-width: 380px; padding: 8px 11px;
+  position: fixed; top: 0; left: 0; z-index: 1000; max-width: 380px; padding: 8px 11px;
   background: #fff; color: #000; border: 2px solid #000; border-radius: 6px;
   font-size: 15px; line-height: 1.35; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3); pointer-events: none;
 }

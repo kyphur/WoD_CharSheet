@@ -212,7 +212,9 @@ window.WOD = (function () {
 
     html += `<div class="header-grid">`;
     const bound = Object.fromEntries(Object.entries(c.choiceFields || {}).map(([id, label]) => [label, id]));
-    c.header.forEach(([label, value, choices], i) => {
+    c.header.forEach(([label, value, given], i) => {
+      // Nature and Demeanor always get the Archetype dropdown (NPC sheets too).
+      const choices = given || (["Nature", "Demeanor"].includes(label) ? (c.build && c.build.archetypes) || WOD.fera.ARCHETYPES : null);
       const opt = game && bound[label] && game.options.find((o) => o.id === bound[label]);
       if (opt && c.choices) {
         // A dropdown: changing it re-applies that choice's starting traits.
@@ -222,11 +224,18 @@ window.WOD = (function () {
         html += `</select></label>`;
         return;
       }
-      const list = choices ? ` list="hdr-list-${i}"` : "";
       const ph = !value && (label === "Name" || label === "Concept") && c.stage === "build" ? ` placeholder="type here"` : "";
       const hcat = ["Nature", "Demeanor"].includes(label) ? "archetype" : "header:" + label;
-      html += `<label class="field"${tip(hcat, "")}><span class="label">${esc(label)}</span><input class="value" data-header="${i}" value="${esc(value)}"${list}${ph}>`;
-      if (choices) html += `<datalist id="hdr-list-${i}">${choices.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`;
+      if (choices) {
+        // A real dropdown (a type-in box with suggestions only lists matches for what's already typed).
+        const opts = [...(value && !choices.includes(value) ? [value] : []), ...choices];
+        html += `<label class="field"${tip(hcat, "")}><span class="label">${esc(label)}</span><select class="value hsel" data-header="${i}">`;
+        if (!value) html += `<option value="" selected>— choose —</option>`;
+        html += opts.map((o) => `<option value="${esc(o)}"${o === value ? " selected" : ""}>${esc(o)}</option>`).join("");
+        html += `<option value="__custom">Type my own&hellip;</option></select></label>`;
+        return;
+      }
+      html += `<label class="field"${tip(hcat, "")}><span class="label">${esc(label)}</span><input class="value" data-header="${i}" value="${esc(value)}"${ph}>`;
       html += `</label>`;
     });
     html += `</div>`;
@@ -617,6 +626,17 @@ window.WOD = (function () {
         changeChoice(choice.dataset.choice, choice.value);
         return;
       }
+      const hdr = e.target.closest("select[data-header]");
+      if (hdr) {
+        const h = character.header[Number(hdr.dataset.header)];
+        if (hdr.value === "__custom") {
+          const typed = (prompt(`Type the ${h[0]}:`, h[1]) || "").trim();
+          if (typed) h[1] = typed;
+        } else h[1] = hdr.value;
+        character.edited = true;
+        draw();
+        return;
+      }
       const free = e.target.closest('[data-action="free-edit"]');
       if (free) {
         character.freeEdit = free.checked;
@@ -656,6 +676,14 @@ window.WOD = (function () {
     tipBox.className = "tipbox no-print";
     tipBox.hidden = true;
     document.body.appendChild(tipBox);
+    // Place the box next to the mouse (flipped left/up near the window edges).
+    const placeTip = (e) => {
+      const w = tipBox.offsetWidth, h = tipBox.offsetHeight;
+      const x = e.clientX + 16 + w > innerWidth ? e.clientX - w - 12 : e.clientX + 16;
+      const y = e.clientY + 18 + h > innerHeight ? e.clientY - h - 12 : e.clientY + 18;
+      tipBox.style.left = `${Math.max(4, x)}px`;
+      tipBox.style.top = `${Math.max(4, y)}px`;
+    };
     sheet.addEventListener("mouseover", (e) => {
       const el = e.target.closest("[data-tipcat]");
       if (!el) { tipBox.hidden = true; return; }
@@ -666,20 +694,14 @@ window.WOD = (function () {
       if (!text) { tipBox.hidden = true; return; }
       tipBox.innerHTML = `<strong>${esc(name.split(" (")[0].replace(/[“”]/g, ""))}</strong><br>${esc(text)}`;
       tipBox.hidden = false;
+      placeTip(e); // right away, so it shows even if the mouse stops on the name
     });
-    sheet.addEventListener("mousemove", (e) => {
-      if (tipBox.hidden) return;
-      const w = tipBox.offsetWidth, h = tipBox.offsetHeight;
-      const x = e.clientX + 16 + w > innerWidth ? e.clientX - w - 12 : e.clientX + 16;
-      const y = e.clientY + 18 + h > innerHeight ? e.clientY - h - 12 : e.clientY + 18;
-      tipBox.style.left = `${Math.max(4, x)}px`;
-      tipBox.style.top = `${Math.max(4, y)}px`;
-    });
+    sheet.addEventListener("mousemove", (e) => { if (!tipBox.hidden) placeTip(e); });
     sheet.addEventListener("mouseleave", () => (tipBox.hidden = true));
 
     sheet.addEventListener("input", (e) => {
       const f = e.target.closest("[data-header]");
-      if (!f) return;
+      if (!f || f.value === "__custom") return; // "Type my own…" is handled on change
       character.header[Number(f.dataset.header)][1] = f.value;
       if (f.dataset.header === "0") {
         character.name = f.value;
