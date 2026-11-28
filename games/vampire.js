@@ -270,7 +270,8 @@
       Ability: () => Object.keys(abil).filter((n) => abil[n] < 5),
       Discipline: () => Object.keys(disc).filter((n) => disc[n] < 5),
       Background: () => BACKGROUNDS.filter((n) => bg[n] < 5 && n !== "Generation"),
-      Virtue: () => VIRTUES.filter((n) => virt[n] < 5),
+      // Only while the rating it feeds (Humanity or Willpower) can still rise.
+      Virtue: () => VIRTUES.filter((n) => virt[n] < 5 && (n === "Courage" ? adv.Willpower < 10 : adv.Humanity < 10)),
       Humanity: () => (adv.Humanity < 10 ? ["Humanity"] : []),
       Willpower: () => (adv.Willpower < 10 ? ["Willpower"] : []),
     };

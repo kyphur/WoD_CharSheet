@@ -81,18 +81,19 @@ WOD.fera = (function () {
   const firstName = (names, gender) => R.pick(names[gender.toLowerCase()] || [...(names.female || []), ...(names.male || [])]);
 
   // ---- Core traits.
-  function attributes() {
+  // pools: dots for the primary/secondary/tertiary category (ghouls use 6/4/3).
+  function attributes(pools = [7, 5, 3]) {
     const attrs = {};
     const priority = {};
     R.shuffle(Object.keys(ATTRIBUTES)).forEach((cat, i) => {
       priority[cat] = PRIORITY[i];
       ATTRIBUTES[cat].forEach((n) => (attrs[n] = 1));
-      R.distribute(attrs, ATTRIBUTES[cat], [7, 5, 3][i], 5);
+      R.distribute(attrs, ATTRIBUTES[cat], pools[i], 5);
     });
     return { attrs, priority };
   }
 
-  function abilities(avoid = [], LIST = ABILITIES) {
+  function abilities(avoid = [], LIST = ABILITIES, pools = [13, 9, 5]) {
     const abil = {};
     const priority = {};
     const ok = (n) => !avoid.includes(n);
@@ -102,10 +103,10 @@ WOD.fera = (function () {
     let order;
     for (let tries = 0; tries < 50; tries++) {
       order = R.shuffle(Object.keys(LIST));
-      if (order.every((cat, i) => room(cat) >= [13, 9, 5][i])) break;
+      if (order.every((cat, i) => room(cat) >= pools[i])) break;
     }
     order.forEach((cat, i) => {
-      const p = [13, 9, 5][i];
+      const p = pools[i];
       priority[cat] = PRIORITY[i];
       LIST[cat].forEach((n) => (abil[n] = 0));
       const allowed = LIST[cat].filter(ok);
@@ -333,6 +334,13 @@ WOD.fera = (function () {
   //   attrStart   Attributes that don't start at 1;  attrMax  Attributes with a lower limit
   //   avoid, noBg, bgStart, bgFree, freeAbil, rank, and for Gifts: keepGifts, giftAllowance, giftHint, ownSources
   //   costText, xpText   explanations shown to the player
+  //   attrPools, abilPools   creation dots per priority (default 7/5/3 and 13/9/5)
+  //   xpAttr, xpDisc     experience prices that differ from the default chart (ghouls)
+  //   a pool's max       highest starting rating in that pool (warns above it)
+  //   listPools          lists with free picks: [{ column, title, free, cost, xp, fillFrom, hint }]
+  //   warnExtra          rule warnings the game's recompute() works out;  xpAbil  Ability price by category
+  //   archetypes         Nature/Demeanor choices when the game has extra ones
+  //   abilMax            Abilities "Fill the rest randomly" keeps lower (Sorcerer Cosmology 2)
   const DEFAULT_ADV = ["Rage", "Gnosis", "Willpower"];
   const DEFAULT_COST_TEXT = "Costs: Attribute 5 · Ability 2 · Background 1 · Gift 7 · Rage 1 · Gnosis 2 · Willpower 1 · Merits cost their points · Flaws give up to 7.";
   const secBy = (c, title) => c.sections.find((s) => s.title === title);
@@ -363,11 +371,12 @@ WOD.fera = (function () {
       b.giftAllowance = gifts.list.length - kept.length;
       gifts.list = kept;
     }
+    for (const lp of b.listPools || []) colBy(c, lp.column).list = [];
     colBy(c, "Merits").list = [];
     colBy(c, "Flaws").list = [];
     for (const h of c.header) {
       if (["Name", "Concept"].includes(h[0])) h[1] = "";
-      if (["Nature", "Demeanor"].includes(h[0])) { h[1] = ""; h[2] = ARCHETYPES; }
+      if (["Nature", "Demeanor"].includes(h[0])) { h[1] = ""; h[2] = b.archetypes || ARCHETYPES; }
     }
     c.name = "";
     c.freebies = null;
@@ -400,7 +409,7 @@ WOD.fera = (function () {
     // Attributes: 7/5/3 dots above their starting value (normally 1).
     const aCols = secBy(c, "Attributes").columns;
     const aSpent = aCols.map((col) => col.items.reduce((s, [n, v]) => s + Math.max(0, v - attrStart(b, n)), 0));
-    const aFit = fitPools(aSpent, [7, 5, 3]);
+    const aFit = fitPools(aSpent, b.attrPools || [7, 5, 3]);
     aCols.forEach((col, i) => relabel(col, aFit.pool[i].priority));
     rows.push({ title: "Attributes", parts: aCols.map((col, i) => ({ name: col.title.split(" (")[0], have: aSpent[i], of: aFit.pool[i].size })) });
     charge("Attributes", aFit.over, C.Attribute);
@@ -418,7 +427,7 @@ WOD.fera = (function () {
         return s + Math.max(0, Math.min(v, cap) - start);
       }, 0)
     );
-    const abFit = fitPools(abSpent, [13, 9, 5]);
+    const abFit = fitPools(abSpent, b.abilPools || [13, 9, 5]);
     abCols.forEach((col, i) => relabel(col, abFit.pool[i].priority));
     rows.push({ title: "Abilities", parts: abCols.map((col, i) => ({ name: col.title.split(" (")[0], have: abSpent[i], of: abFit.pool[i].size })) });
     charge("Abilities", abFit.over + above3, C.Ability);
@@ -440,6 +449,7 @@ WOD.fera = (function () {
       charge(p.title, Math.max(0, spent - p.size), C[p.kind]);
       for (const [n, v] of items) if (v < poolStart(p, n)) warnings.push(`${n} starts at ${poolStart(p, n)}; it can't go lower.`);
       if (p.allowed) for (const [n, v] of items) if (v > 0 && !p.allowed.includes(n)) warnings.push(`${n} isn't one of this character's own ${p.title}; it needs the Storyteller's OK.`);
+      if (p.max) for (const [n, v] of items) if (v > p.max) warnings.push(`${n} can't start above ${p.max} for this character.`);
     }
 
     // Gifts.
@@ -455,6 +465,14 @@ WOD.fera = (function () {
         if (src && b.ownSources.length && !b.ownSources.includes(src)) warnings.push(`${g.split(" (")[0]} comes from ${src}, not one of this character's own Gift lists.`);
       }
     }
+
+    // Lists with some free picks (Sorcerer Rituals): extra picks cost freebies.
+    for (const lp of b.listPools || []) {
+      const n = colBy(c, lp.column).list.length;
+      rows.push({ title: lp.title, parts: [{ name: "Chosen", have: Math.min(n, lp.free), of: lp.free }], hint: lp.hint });
+      if (n > lp.free) freebieUse.push({ what: `Extra ${lp.title} ×${n - lp.free}`, cost: (n - lp.free) * lp.cost });
+    }
+    warnings.push(...(b.warnExtra || [])); // rule checks a game works out in its recompute()
 
     // Rage / Gnosis / Willpower / Humanity above their starting values.
     for (const col of advCols(c)) {
@@ -497,7 +515,7 @@ WOD.fera = (function () {
     });
     secBy(c, "Abilities").columns.forEach((col, i) => {
       const part = row("Abilities").parts[i];
-      spread(col.items, part.of - part.have, 3, (n) => !b.avoid.includes(n), (n) => b.freeAbil[n] || 0);
+      spread(col.items, part.of - part.have, 3, (n, v) => !b.avoid.includes(n) && v < ((b.abilMax || {})[n] ?? 3), (n) => b.freeAbil[n] || 0);
     });
     const bgCol = colBy(c, "Backgrounds");
     const bgPart = row("Backgrounds").parts[0];
@@ -513,6 +531,15 @@ WOD.fera = (function () {
     for (const p of b.pools || []) {
       const part = row(p.title).parts[0];
       spread(colBy(c, p.column).items, part.of - part.have, p.fillCap || 5, (n) => !p.allowed || p.allowed.includes(n), (n) => poolStart(p, n));
+    }
+    for (const lp of b.listPools || []) {
+      const col = colBy(c, lp.column);
+      const all = lp.fillFrom || (col.listOptions || []).flatMap((g) => g.options);
+      while (col.list.length < lp.free) {
+        const o = R.pick(all.filter((x) => !col.list.includes(x)));
+        if (!o) break;
+        col.list.push(o);
+      }
     }
     // Gifts: one Level 1 from each own list that has none yet, then one per Rank level.
     const gCol = colBy(c, "Gifts");
@@ -535,16 +562,25 @@ WOD.fera = (function () {
   // ---- Experience. Each step is priced at the rating it starts from ("current rating").
   // Werewolf Revised chart (the Changing Breeds use it too) plus the Vampire kinds.
   const XP_STEP = {
-    Attribute: (v) => v * 4,
-    Ability: (v) => (v === 0 ? 3 : v * 2),
+    Attribute: (v, ctx) => v * ((ctx.c && ctx.c.build && ctx.c.build.xpAttr) || 4), // ghouls: × 5
+    // build.xpAbil: price per dot by category, e.g. Sorcerer Knowledges { Knowledges: 1 } (default 2).
+    Ability: (v, ctx) => (v === 0 ? 3 : v * (((ctx.c && ctx.c.build && ctx.c.build.xpAbil) || {})[String(ctx.col || "").split(" (")[0]] ?? 2)),
     Background: (v) => (v === 0 ? 3 : v * 3), // Storyteller's call; not on the Revised charts
     Rage: (v) => v,
     Gnosis: (v) => v * 2,
     Willpower: (v) => v,
     // Vampire: new Discipline 10; then clan × 5, Caitiff × 6, other × 7.
-    Discipline: (v, ctx) => (v === 0 ? 10 : v * (ctx.c.build.caitiff ? 6 : (ctx.c.build.clanDisciplines || []).includes(ctx.name) ? 5 : 7)),
+    // Ghouls set build.xpDisc = { new, own, other } (Ghouls: Fatal Addiction: 20, × 15, × 25).
+    Discipline: (v, ctx) => {
+      const b = ctx.c.build;
+      const own = (b.clanDisciplines || []).includes(ctx.name);
+      if (b.xpDisc) return v === 0 ? b.xpDisc.new : v * (own ? b.xpDisc.own : b.xpDisc.other);
+      return v === 0 ? 10 : v * (b.caitiff ? 6 : own ? 5 : 7);
+    },
     Virtue: (v) => v * 2,
     Humanity: (v) => v * 2,
+    "Humanity / Path": (v) => v * 2, // ghouls and revenants
+    Path: (v) => (v === 0 ? 7 : v * 7), // Sorcerer hedge magic Paths
   };
 
   function traitKind(c, si, ci) {

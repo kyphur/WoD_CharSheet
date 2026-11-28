@@ -399,6 +399,7 @@ window.WOD = (function () {
       for (const col of s.columns) {
         if (col.items) for (const [n, v] of col.items) c.xpBase[traitKey(s, col, n)] = v;
         if (col.title === "Gifts") c.xpBase.gifts = col.list.slice();
+        if (col.list) c.xpBase["list|" + col.title] = col.list.slice();
       }
     }
   }
@@ -706,11 +707,12 @@ window.WOD = (function () {
       const s = character.sections[si];
       const col = s.columns[ci];
       const key = traitKey(s, col, name);
-      const cost = F.xpForChange(kind, from, to, character.xpBase[key] ?? 0, { c: character, name });
+      const cost = F.xpForChange(kind, from, to, character.xpBase[key] ?? 0, { c: character, name, col: col.title });
       if (!cost) return true;
       const left = xpTotals(character).left;
       if (cost > left && !confirm(`That costs ${cost} XP, but there are only ${left} unspent. Buy it anyway?`)) return false;
-      const label = col.title === name || ["Rage", "Gnosis", "Willpower"].includes(col.title) ? col.title : name;
+      const single = ["Rage", "Gnosis", "Willpower", ...((character.build && character.build.advKinds) || [])];
+      const label = col.title === name || single.includes(col.title) ? col.title : name;
       character.xp.log.push({ type: "spend", xp: cost, what: `${label} ${from} → ${to}${cost < 0 ? " (undone)" : ""}`, key });
       return true;
     }
@@ -736,6 +738,23 @@ window.WOD = (function () {
       return true;
     }
 
+    // Lists with a fixed experience price per pick (Sorcerer Rituals).
+    function payList(col, label, adding) {
+      if (!charging()) return true;
+      const lp = ((character.build && character.build.listPools) || []).find((p) => p.column === col.title);
+      if (!lp) return true;
+      const key = `list|${col.title}|${label}`;
+      if (adding) {
+        const left = xpTotals(character).left;
+        if (lp.xp > left && !confirm(`That costs ${lp.xp} XP, but there are only ${left} unspent. Take it anyway?`)) return false;
+        character.xp.log.push({ type: "spend", xp: lp.xp, what: `${lp.title}: ${label}`, key });
+      } else if (!(character.xpBase["list|" + col.title] || []).includes(label)) {
+        const bought = character.xp.log.filter((e) => e.key === key).reduce((s, e) => s + e.xp, 0);
+        if (bought > 0) character.xp.log.push({ type: "spend", xp: -bought, what: `${lp.title} removed: ${label}`, key });
+      }
+      return true;
+    }
+
     sheet.addEventListener("click", (e) => {
       const dot = e.target.closest("[data-dot]");
       if (dot) {
@@ -756,6 +775,7 @@ window.WOD = (function () {
           col.items.splice(ii, 1);
         } else {
           if (col.title === "Gifts" && !payGift(col, col.list[ii], false)) return;
+          if (!payList(col, col.list[ii], false)) return;
           col.list.splice(ii, 1);
         }
         changed();
@@ -775,6 +795,7 @@ window.WOD = (function () {
       const action = act.dataset.action;
       if (action === "fill") {
         WOD.fera.fillRest(character);
+        if (currentGame().afterFill) currentGame().afterFill(character); // game-specific tidy-up
         changed();
       } else if (action === "finish") {
         const r = WOD.fera.budget(character);
@@ -920,6 +941,7 @@ window.WOD = (function () {
         col.items.push([value, 1, col.addMax || 5]);
       } else {
         if (col.title === "Gifts" && !payGift(col, value, true)) { sel.value = ""; return; }
+        if (!payList(col, value, true)) { sel.value = ""; return; }
         col.list.push(value);
       }
       changed();
@@ -1079,18 +1101,19 @@ WOD.fera = (function () {
   const firstName = (names, gender) => R.pick(names[gender.toLowerCase()] || [...(names.female || []), ...(names.male || [])]);
 
   // ---- Core traits.
-  function attributes() {
+  // pools: dots for the primary/secondary/tertiary category (ghouls use 6/4/3).
+  function attributes(pools = [7, 5, 3]) {
     const attrs = {};
     const priority = {};
     R.shuffle(Object.keys(ATTRIBUTES)).forEach((cat, i) => {
       priority[cat] = PRIORITY[i];
       ATTRIBUTES[cat].forEach((n) => (attrs[n] = 1));
-      R.distribute(attrs, ATTRIBUTES[cat], [7, 5, 3][i], 5);
+      R.distribute(attrs, ATTRIBUTES[cat], pools[i], 5);
     });
     return { attrs, priority };
   }
 
-  function abilities(avoid = [], LIST = ABILITIES) {
+  function abilities(avoid = [], LIST = ABILITIES, pools = [13, 9, 5]) {
     const abil = {};
     const priority = {};
     const ok = (n) => !avoid.includes(n);
@@ -1100,10 +1123,10 @@ WOD.fera = (function () {
     let order;
     for (let tries = 0; tries < 50; tries++) {
       order = R.shuffle(Object.keys(LIST));
-      if (order.every((cat, i) => room(cat) >= [13, 9, 5][i])) break;
+      if (order.every((cat, i) => room(cat) >= pools[i])) break;
     }
     order.forEach((cat, i) => {
-      const p = [13, 9, 5][i];
+      const p = pools[i];
       priority[cat] = PRIORITY[i];
       LIST[cat].forEach((n) => (abil[n] = 0));
       const allowed = LIST[cat].filter(ok);
@@ -1331,6 +1354,13 @@ WOD.fera = (function () {
   //   attrStart   Attributes that don't start at 1;  attrMax  Attributes with a lower limit
   //   avoid, noBg, bgStart, bgFree, freeAbil, rank, and for Gifts: keepGifts, giftAllowance, giftHint, ownSources
   //   costText, xpText   explanations shown to the player
+  //   attrPools, abilPools   creation dots per priority (default 7/5/3 and 13/9/5)
+  //   xpAttr, xpDisc     experience prices that differ from the default chart (ghouls)
+  //   a pool's max       highest starting rating in that pool (warns above it)
+  //   listPools          lists with free picks: [{ column, title, free, cost, xp, fillFrom, hint }]
+  //   warnExtra          rule warnings the game's recompute() works out;  xpAbil  Ability price by category
+  //   archetypes         Nature/Demeanor choices when the game has extra ones
+  //   abilMax            Abilities "Fill the rest randomly" keeps lower (Sorcerer Cosmology 2)
   const DEFAULT_ADV = ["Rage", "Gnosis", "Willpower"];
   const DEFAULT_COST_TEXT = "Costs: Attribute 5 · Ability 2 · Background 1 · Gift 7 · Rage 1 · Gnosis 2 · Willpower 1 · Merits cost their points · Flaws give up to 7.";
   const secBy = (c, title) => c.sections.find((s) => s.title === title);
@@ -1361,11 +1391,12 @@ WOD.fera = (function () {
       b.giftAllowance = gifts.list.length - kept.length;
       gifts.list = kept;
     }
+    for (const lp of b.listPools || []) colBy(c, lp.column).list = [];
     colBy(c, "Merits").list = [];
     colBy(c, "Flaws").list = [];
     for (const h of c.header) {
       if (["Name", "Concept"].includes(h[0])) h[1] = "";
-      if (["Nature", "Demeanor"].includes(h[0])) { h[1] = ""; h[2] = ARCHETYPES; }
+      if (["Nature", "Demeanor"].includes(h[0])) { h[1] = ""; h[2] = b.archetypes || ARCHETYPES; }
     }
     c.name = "";
     c.freebies = null;
@@ -1398,7 +1429,7 @@ WOD.fera = (function () {
     // Attributes: 7/5/3 dots above their starting value (normally 1).
     const aCols = secBy(c, "Attributes").columns;
     const aSpent = aCols.map((col) => col.items.reduce((s, [n, v]) => s + Math.max(0, v - attrStart(b, n)), 0));
-    const aFit = fitPools(aSpent, [7, 5, 3]);
+    const aFit = fitPools(aSpent, b.attrPools || [7, 5, 3]);
     aCols.forEach((col, i) => relabel(col, aFit.pool[i].priority));
     rows.push({ title: "Attributes", parts: aCols.map((col, i) => ({ name: col.title.split(" (")[0], have: aSpent[i], of: aFit.pool[i].size })) });
     charge("Attributes", aFit.over, C.Attribute);
@@ -1416,7 +1447,7 @@ WOD.fera = (function () {
         return s + Math.max(0, Math.min(v, cap) - start);
       }, 0)
     );
-    const abFit = fitPools(abSpent, [13, 9, 5]);
+    const abFit = fitPools(abSpent, b.abilPools || [13, 9, 5]);
     abCols.forEach((col, i) => relabel(col, abFit.pool[i].priority));
     rows.push({ title: "Abilities", parts: abCols.map((col, i) => ({ name: col.title.split(" (")[0], have: abSpent[i], of: abFit.pool[i].size })) });
     charge("Abilities", abFit.over + above3, C.Ability);
@@ -1438,6 +1469,7 @@ WOD.fera = (function () {
       charge(p.title, Math.max(0, spent - p.size), C[p.kind]);
       for (const [n, v] of items) if (v < poolStart(p, n)) warnings.push(`${n} starts at ${poolStart(p, n)}; it can't go lower.`);
       if (p.allowed) for (const [n, v] of items) if (v > 0 && !p.allowed.includes(n)) warnings.push(`${n} isn't one of this character's own ${p.title}; it needs the Storyteller's OK.`);
+      if (p.max) for (const [n, v] of items) if (v > p.max) warnings.push(`${n} can't start above ${p.max} for this character.`);
     }
 
     // Gifts.
@@ -1453,6 +1485,14 @@ WOD.fera = (function () {
         if (src && b.ownSources.length && !b.ownSources.includes(src)) warnings.push(`${g.split(" (")[0]} comes from ${src}, not one of this character's own Gift lists.`);
       }
     }
+
+    // Lists with some free picks (Sorcerer Rituals): extra picks cost freebies.
+    for (const lp of b.listPools || []) {
+      const n = colBy(c, lp.column).list.length;
+      rows.push({ title: lp.title, parts: [{ name: "Chosen", have: Math.min(n, lp.free), of: lp.free }], hint: lp.hint });
+      if (n > lp.free) freebieUse.push({ what: `Extra ${lp.title} ×${n - lp.free}`, cost: (n - lp.free) * lp.cost });
+    }
+    warnings.push(...(b.warnExtra || [])); // rule checks a game works out in its recompute()
 
     // Rage / Gnosis / Willpower / Humanity above their starting values.
     for (const col of advCols(c)) {
@@ -1495,7 +1535,7 @@ WOD.fera = (function () {
     });
     secBy(c, "Abilities").columns.forEach((col, i) => {
       const part = row("Abilities").parts[i];
-      spread(col.items, part.of - part.have, 3, (n) => !b.avoid.includes(n), (n) => b.freeAbil[n] || 0);
+      spread(col.items, part.of - part.have, 3, (n, v) => !b.avoid.includes(n) && v < ((b.abilMax || {})[n] ?? 3), (n) => b.freeAbil[n] || 0);
     });
     const bgCol = colBy(c, "Backgrounds");
     const bgPart = row("Backgrounds").parts[0];
@@ -1511,6 +1551,15 @@ WOD.fera = (function () {
     for (const p of b.pools || []) {
       const part = row(p.title).parts[0];
       spread(colBy(c, p.column).items, part.of - part.have, p.fillCap || 5, (n) => !p.allowed || p.allowed.includes(n), (n) => poolStart(p, n));
+    }
+    for (const lp of b.listPools || []) {
+      const col = colBy(c, lp.column);
+      const all = lp.fillFrom || (col.listOptions || []).flatMap((g) => g.options);
+      while (col.list.length < lp.free) {
+        const o = R.pick(all.filter((x) => !col.list.includes(x)));
+        if (!o) break;
+        col.list.push(o);
+      }
     }
     // Gifts: one Level 1 from each own list that has none yet, then one per Rank level.
     const gCol = colBy(c, "Gifts");
@@ -1533,16 +1582,25 @@ WOD.fera = (function () {
   // ---- Experience. Each step is priced at the rating it starts from ("current rating").
   // Werewolf Revised chart (the Changing Breeds use it too) plus the Vampire kinds.
   const XP_STEP = {
-    Attribute: (v) => v * 4,
-    Ability: (v) => (v === 0 ? 3 : v * 2),
+    Attribute: (v, ctx) => v * ((ctx.c && ctx.c.build && ctx.c.build.xpAttr) || 4), // ghouls: × 5
+    // build.xpAbil: price per dot by category, e.g. Sorcerer Knowledges { Knowledges: 1 } (default 2).
+    Ability: (v, ctx) => (v === 0 ? 3 : v * (((ctx.c && ctx.c.build && ctx.c.build.xpAbil) || {})[String(ctx.col || "").split(" (")[0]] ?? 2)),
     Background: (v) => (v === 0 ? 3 : v * 3), // Storyteller's call; not on the Revised charts
     Rage: (v) => v,
     Gnosis: (v) => v * 2,
     Willpower: (v) => v,
     // Vampire: new Discipline 10; then clan × 5, Caitiff × 6, other × 7.
-    Discipline: (v, ctx) => (v === 0 ? 10 : v * (ctx.c.build.caitiff ? 6 : (ctx.c.build.clanDisciplines || []).includes(ctx.name) ? 5 : 7)),
+    // Ghouls set build.xpDisc = { new, own, other } (Ghouls: Fatal Addiction: 20, × 15, × 25).
+    Discipline: (v, ctx) => {
+      const b = ctx.c.build;
+      const own = (b.clanDisciplines || []).includes(ctx.name);
+      if (b.xpDisc) return v === 0 ? b.xpDisc.new : v * (own ? b.xpDisc.own : b.xpDisc.other);
+      return v === 0 ? 10 : v * (b.caitiff ? 6 : own ? 5 : 7);
+    },
     Virtue: (v) => v * 2,
     Humanity: (v) => v * 2,
+    "Humanity / Path": (v) => v * 2, // ghouls and revenants
+    Path: (v) => (v === 0 ? 7 : v * 7), // Sorcerer hedge magic Paths
   };
 
   function traitKind(c, si, ci) {
@@ -3348,7 +3406,8 @@ WOD.fera = (function () {
       Ability: () => Object.keys(abil).filter((n) => abil[n] < 5),
       Discipline: () => Object.keys(disc).filter((n) => disc[n] < 5),
       Background: () => BACKGROUNDS.filter((n) => bg[n] < 5 && n !== "Generation"),
-      Virtue: () => VIRTUES.filter((n) => virt[n] < 5),
+      // Only while the rating it feeds (Humanity or Willpower) can still rise.
+      Virtue: () => VIRTUES.filter((n) => virt[n] < 5 && (n === "Courage" ? adv.Willpower < 10 : adv.Humanity < 10)),
       Humanity: () => (adv.Humanity < 10 ? ["Humanity"] : []),
       Willpower: () => (adv.Willpower < 10 ? ["Willpower"] : []),
     };
@@ -3512,6 +3571,766 @@ WOD.fera = (function () {
     ],
     generate,
     recompute,
+  });
+})();
+
+</script>
+  <script>
+/*
+  Ghouls (for Vampire: the Masquerade).
+
+  Where the data comes from: Ghouls: Fatal Addiction (GFA), Chapter Three.
+  - Creation: Attributes 6/4/3, Abilities 11/7/4 (max 3), 5 Backgrounds,
+    Potence 1 + one other Discipline dot, Virtues 7 (5 on a Path of Enlightenment),
+    21 freebies, Flaws up to 7.
+  - Freebie costs: Discipline 10, Attribute 5, Ability 2, Virtue 2,
+    Willpower 1, Humanity/Path 1, Background 1.
+  - Experience chart, the three ghoul types, the four revenant families (their
+    Disciplines, usual Paths and weaknesses), the new Abilities (Masquerade,
+    Steward, Vampire Lore), the Domitor Background, the sponsor-generation
+    Discipline table, and the ghoul Merits and Flaws.
+  - Clans and their Disciplines are shared with vampire.js.
+  - Weakness summaries are in our own words.
+*/
+(function () {
+  const R = WOD.random;
+  const F = WOD.fera;
+  const V = window.VAMPIRE_DATA;
+
+  const ABILITIES = {
+    Talents: [...V.ABILITIES.Talents, "Masquerade"],
+    Skills: [...V.ABILITIES.Skills],
+    Knowledges: [...V.ABILITIES.Knowledges, "Steward", "Vampire Lore"],
+  };
+  // No Generation, Herd or Status for ghouls; Domitor is new (vassals only).
+  const BACKGROUNDS = ["Allies", "Contacts", "Domitor", "Fame", "Influence", "Mentor", "Resources", "Retainers"];
+  const DISCIPLINES = V.DISCIPLINES;
+  const COMMON = ["Animalism", "Auspex", "Celerity", "Dominate", "Fortitude", "Obfuscate", "Presence"];
+  const PHYSICAL = ["Celerity", "Fortitude", "Potence"];
+  const HUMANE = ["Conscience", "Self-Control", "Courage"];
+  const PATH_VIRTUES = ["Callousness", "Instincts", "Morale"];
+  const CLAN_NAMES = Object.keys(V.CLANS);
+
+  const PATHS = ["Path of Caine", "Path of Cathari", "Path of Death and the Soul", "Path of Evil Revelations", "Path of the Feral Heart", "Path of Harmony", "Path of Honorable Accord", "Path of Lilith", "Path of Night", "Path of Power and the Inner Voice"];
+  const FAMILIES = {
+    Bratovitch: {
+      disc: ["Animalism", "Potence", "Vicissitude"],
+      paths: Object.fromEntries(PATHS.map((p) => [p, 1])), // no one path rules the family
+      weakness: "Hot-tempered: they frenzy as easily as Brujah do.",
+      hint: "Usually primary Physical Attributes and Talents.",
+    },
+    Grimaldi: {
+      disc: ["Celerity", "Dominate", "Fortitude"],
+      paths: { "Path of Honorable Accord": 6, "Path of Harmony": 1, "Path of Caine": 1 },
+      weakness: "Every Grimaldi is Blood Bound to a Sabbat bishop or archbishop.",
+      hint: "Usually primary Mental Attributes and Skills.",
+    },
+    Obertus: {
+      disc: ["Auspex", "Obfuscate", "Vicissitude"],
+      paths: { "Path of Death and the Soul": 3, "Path of Harmony": 2, "Path of Honorable Accord": 2 },
+      weakness: "Every Obertus has the Obsession or Perfection derangement, fixed on one goal at a time.",
+      hint: "Almost always primary Mental Attributes and Knowledges.",
+    },
+    Zantosa: {
+      disc: ["Auspex", "Presence", "Vicissitude"],
+      paths: { "Path of Cathari": 8, "Path of Caine": 1 },
+      weakness: "Easily hooked: after an intense pleasure they roll Willpower or become addicted to it.",
+      hint: "Usually primary Social Attributes and Talents.",
+    },
+  };
+  const TYPES = ["Vassal", "Independent", ...Object.keys(FAMILIES).map((f) => `Revenant: ${f}`)];
+  const familyOf = (type) => (String(type).startsWith("Revenant: ") ? type.slice(10) : null);
+
+  // Domitor Background -> [domitor's generation, highest Discipline level, optional rule's level].
+  const DOMITOR = { 0: ["not known", 1, 1], 1: ["11th or higher", 1, 1], 2: ["9th–10th", 1, 2], 3: ["8th", 1, 3], 4: ["7th", 2, 3], 5: ["6th", 3, 4] };
+
+  const BOOKS = { GFA: "Ghouls: Fatal Addiction" };
+  const VM = "Vicissitude Modification: ";
+  const MF = {
+    merits: [
+      ["Pale Aura", 1, "GFA"],
+      [VM + "Circular Vision", 1, "GFA"],
+      [VM + "Fangs", 1, "GFA"],
+      [VM + "Digestive Modifications", 2, "GFA"],
+      [VM + "Spurs", 2, "GFA"],
+      ["Blood Flaw Immunity", 3, "GFA"],
+      ["Benevolent Domitor", 3, "GFA", "Vassals"],
+      [VM + "Carapace", 3, "GFA"],
+      ["Kinfolk", 4, "GFA"],
+      ["Supernatural Companion", 4, "GFA"],
+      [VM + "Patagia", 4, "GFA"],
+      ["True Gypsy", 5, "GFA"],
+      ["Unbondable", 6, "GFA"],
+      ["Virulent Strike", 7, "GFA"],
+    ],
+    flaws: [
+      ["Artificially Aged", 2, "GFA", "Revenants"],
+      ["Domitor Pariah", 2, "GFA", "Vassals"],
+      ["Romantic Notions", 2, "GFA"],
+      ["Vitae Sink", 3, "GFA"],
+      ["Kinfolk", 4, "GFA"],
+    ],
+  };
+  // Which ghouls the book allows (or suggests) for each Merit/Flaw when rolling at random.
+  // Vicissitude Modifications and Virulent Strike are left to the player and Storyteller.
+  function rollableFor(kind, bg) {
+    return (x) => {
+      const n = x[0];
+      if (n.startsWith(VM) || n === "Virulent Strike") return false;
+      if (n === "Benevolent Domitor") return kind === "vassal" && bg.Domitor > 0;
+      if (n === "Domitor Pariah") return kind === "vassal";
+      if (n === "Artificially Aged") return kind === "revenant";
+      if (n === "Kinfolk") return kind !== "revenant";
+      if (n === "True Gypsy") return kind !== "revenant";
+      if (n === "Romantic Notions") return kind !== "independent";
+      return true;
+    };
+  }
+
+  const NAMES = {
+    female: ["Abby", "Carmen", "Dana", "Elena", "Gwen", "Holly", "Irene", "Jolene", "Kara", "Lena", "Maggie", "Nina", "Paula", "Rita", "Sasha", "Tess", "Vera", "Wendy"],
+    male: ["Benny", "Carl", "Danny", "Eddie", "Frank", "Gus", "Hank", "Ivan", "Jimmy", "Karl", "Leo", "Mitch", "Nick", "Otto", "Ray", "Sal", "Tony", "Walt"],
+    last: ["Alvarez", "Baker", "Brennan", "Castillo", "Doyle", "Fischer", "Garza", "Hughes", "Jensen", "Kowalski", "Lambert", "Moreno", "Novak", "O'Hara", "Pruitt", "Reyes", "Schultz", "Tate", "Walsh", "Yates"],
+  };
+  const CONCEPTS = {
+    vassal: ["Bodyguard", "Chauffeur", "Computer whiz", "Butler", "Day-time guard", "Diplomat", "Kept artist", "Companion", "Personal assistant", "Lawyer", "Accountant", "Mechanic"],
+    independent: ["Vampire hunter", "Escaped servant", "Freelance tutor", "Daylight assassin", "Cultist", "Blood dealer", "Private eye", "Drifter"],
+    revenant: ["Family heir", "Hunter", "Scholar", "Dilettante", "Fixer", "Hound breeder", "Socialite", "Black sheep"],
+  };
+
+  const COSTS = { Attribute: 5, Ability: 2, Discipline: 10, Background: 1, Virtue: 2, "Humanity / Path": 1, Willpower: 1 };
+  const COST_TEXT = "Costs: Attribute 5 · Ability 2 · Discipline 10 · Background 1 · Virtue 2 · Humanity/Path 1 · Willpower 1 · Merits cost their points · Flaws give up to 7.";
+  const XP_TEXT = "Attribute = current × 5, Ability = current × 2 (new: 3), own Discipline = current × 15, other Discipline = current × 25, new Discipline = 20, Virtue = current × 2, Humanity/Path = current × 2, Willpower = current, Background = current × 3 (new: 3, with the Storyteller's OK). Own Disciplines: a vassal's domitor's clan, a revenant's family, or Potence/Celerity/Fortitude for an independent. Tremere vassals: new Thaumaturgy path 20, path = current × 15.";
+
+  const sum = (a, b) => a + b;
+
+  // Everything that follows from the ghoul type and the domitor's clan.
+  function typeInfo(type, clan) {
+    const family = familyOf(type);
+    const kind = family ? "revenant" : type === "Independent" ? "independent" : "vassal";
+    const k = V.CLANS[clan];
+    let own, allowed, pick;
+    if (kind === "revenant") {
+      own = FAMILIES[family].disc;
+      allowed = ["Potence", ...own.filter((d) => d !== "Potence")]; // every ghoul has Potence 1
+      pick = own.filter((d) => d !== "Potence");
+    } else if (kind === "vassal") {
+      own = k ? k.disc : [];
+      allowed = own.length ? ["Potence", ...own.filter((d) => d !== "Potence")] : null; // Caitiff domitor: any
+      pick = own.filter((d) => d !== "Potence");
+      if (!pick.length) pick = COMMON;
+    } else {
+      own = PHYSICAL;
+      allowed = null; // any, though the Storyteller may ask for a physical one
+      pick = R.chance(0.6) ? ["Celerity", "Fortitude"] : COMMON;
+    }
+    const discItems = ["Potence", ...(allowed || PHYSICAL).filter((d) => d !== "Potence")];
+    return { family, kind, own, allowed, pick, discItems, path: kind === "revenant" };
+  }
+
+  function generate(opts) {
+    const freebieTotal = Number.isFinite(opts.freebies) ? opts.freebies : 21;
+    const type = TYPES.includes(opts.type) ? opts.type : R.weighted({ Vassal: 6, Independent: 2, ...Object.fromEntries(Object.keys(FAMILIES).map((f) => [`Revenant: ${f}`, 1])) });
+    const vassal = type === "Vassal";
+    const clan = vassal ? (V.CLANS[opts.clan] ? opts.clan : R.weighted(Object.fromEntries(CLAN_NAMES.map((n) => [n, n === "Caitiff" || n.startsWith("Assamite") ? 1 : 3])))) : "—";
+    const t = typeInfo(type, clan);
+    const gender = F.pickGender(opts);
+    const notes = [];
+
+    const { attrs, priority: attrPriority } = F.attributes([6, 4, 3]);
+    const avoid = t.kind === "revenant" ? ["Masquerade"] : [];
+    const { abil, priority: abilPriority } = F.abilities(avoid, ABILITIES, [11, 7, 4]);
+
+    // Backgrounds 5. Vassals rarely have Mentors or Retainers; only vassals have a Domitor.
+    const noRandom = vassal ? ["Mentor", "Retainers"] : ["Domitor"];
+    const { bg } = F.backgrounds(BACKGROUNDS, noRandom, vassal && R.chance(0.5) ? { Domitor: R.int(1, 2) } : {});
+
+    // Disciplines: Potence 1 and one more dot.
+    const disc = Object.fromEntries(t.discItems.map((d) => [d, 0]));
+    disc.Potence = 1;
+    const second = R.pick(t.pick);
+    disc[second] = 1;
+    const limit = vassal ? DOMITOR[Math.min(5, bg.Domitor)][1] : 1;
+
+    // Virtues: each starts at 1, plus 7 dots (Humanity) or 5 (a Path).
+    const vNames = t.path ? PATH_VIRTUES : HUMANE;
+    const virt = Object.fromEntries(vNames.map((n) => [n, 1]));
+    R.distribute(virt, vNames, t.path ? 5 : 7, 5);
+    const moralMax = t.path ? 5 : 10;
+    const adv = { "Humanity / Path": Math.min(moralMax, virt[vNames[0]] + virt[vNames[1]]), Willpower: virt[vNames[2]] };
+    const morality = t.path ? R.weighted(FAMILIES[t.family].paths) : "Humanity";
+
+    const mf = F.meritsFlaws(MF, freebieTotal, rollableFor(t.kind, bg), opts.meritsFlaws !== "No" && freebieTotal > 0);
+
+    // Freebies.
+    const spent = [];
+    let left = mf.freebies;
+    const bgOk = BACKGROUNDS.filter((n) => !noRandom.includes(n));
+    const canBuy = {
+      Attribute: () => Object.keys(attrs).filter((n) => attrs[n] < 5),
+      Ability: () => Object.keys(abil).filter((n) => abil[n] < 5 && !avoid.includes(n)),
+      Discipline: () => Object.keys(disc).filter((n) => disc[n] < limit),
+      Background: () => bgOk.filter((n) => bg[n] < 5),
+      // Only while the rating it feeds (Humanity/Path or Willpower) can still rise.
+      Virtue: () => vNames.filter((n, i) => virt[n] < 5 && (i === 2 ? adv.Willpower < 10 : adv["Humanity / Path"] < moralMax)),
+      "Humanity / Path": () => (adv["Humanity / Path"] < moralMax ? ["Humanity / Path"] : []),
+      Willpower: () => (adv.Willpower < 10 ? ["Willpower"] : []),
+    };
+    const weights = { Ability: 4, Background: 3, Attribute: 2, Discipline: 1, Willpower: 2, "Humanity / Path": 1, Virtue: 1 };
+    while (left > 0) {
+      const w = {};
+      for (const [kind, x] of Object.entries(weights)) if (COSTS[kind] <= left && canBuy[kind]().length) w[kind] = x;
+      if (!Object.keys(w).length) break;
+      const kind = R.weighted(w);
+      const name = R.pick(canBuy[kind]());
+      if (kind === "Attribute") attrs[name]++;
+      else if (kind === "Ability") abil[name]++;
+      else if (kind === "Discipline") disc[name]++;
+      else if (kind === "Background") bg[name]++;
+      else if (kind === "Virtue") {
+        // As in Vampire: Humanity/Path and Willpower are worked out from the Virtues.
+        virt[name]++;
+        if (name === vNames[2]) adv.Willpower = Math.min(10, adv.Willpower + 1);
+        else adv["Humanity / Path"] = Math.min(moralMax, adv["Humanity / Path"] + 1);
+      } else adv[kind]++;
+      left -= COSTS[kind];
+      const row = spent.find((x) => x.name === name);
+      if (row) { row.n++; row.cost += COSTS[kind]; } else spent.push({ name, n: 1, cost: COSTS[kind] });
+    }
+    if (left > 0) notes.push(`${F.pts(left)} of freebie points left over: everything that could be raised is already at maximum.`);
+
+    // Blood: roll a die; independents halve it (rounding up).
+    const roll = R.int(1, 10);
+    const blood = t.kind === "independent" ? Math.ceil(roll / 2) : roll;
+
+    const last = t.family || R.pick(NAMES.last);
+    const name = `${F.firstName(NAMES, gender)} ${last}`;
+    const toItems = (obj, keys, max) => keys.map((n) => [n, obj[n], max]);
+    const flawPts = mf.flaws.map((f) => f[1]).reduce(sum, 0);
+    const meritPts = mf.merits.map((m) => m[1]).reduce(sum, 0);
+    let freebieText = String(freebieTotal);
+    if (flawPts) freebieText += ` + ${F.pts(flawPts)} from Flaws`;
+    if (meritPts) freebieText += ` − ${F.pts(meritPts)} on Merits`;
+
+    const c = {
+      game: "Ghouls (Vampire: the Masquerade)",
+      name,
+      header: [
+        ["Name", name], ["Player", ""], ["Chronicle", ""],
+        ["Nature", R.pick(F.ARCHETYPES)], ["Demeanor", R.pick(F.ARCHETYPES)], ["Concept", R.pick(CONCEPTS[t.kind])],
+        ["Ghoul type", type], ["Domitor's clan", clan], ["Domitor", ""],
+        ["Gender", gender], ["Morality", morality, t.path ? PATHS : ["Humanity"]], ["Haven", ""],
+      ],
+      sections: [
+        { title: "Attributes", columns: Object.keys(F.ATTRIBUTES).map((cat) => ({ title: `${cat} (${attrPriority[cat]})`, items: toItems(attrs, F.ATTRIBUTES[cat], 5) })) },
+        {
+          title: "Abilities",
+          columns: Object.keys(ABILITIES).map((cat) => ({
+            title: `${cat} (${abilPriority[cat]})`,
+            items: toItems(abil, ABILITIES[cat], 5),
+            allowCustom: true,
+            addLabel: `Add ${cat.replace(/s$/, "").toLowerCase()}`,
+            customPrompt: `Name of the new ${cat.replace(/s$/, "").toLowerCase()}:`,
+          })),
+        },
+        {
+          title: "Advantages",
+          columns: [
+            { title: "Disciplines", items: Object.keys(disc).map((n) => [n, disc[n], 5]), removable: true, addOptions: DISCIPLINES, allowCustom: true, addLabel: "Add Discipline", customPrompt: "Name of the Discipline:" },
+            { title: "Backgrounds", items: BACKGROUNDS.filter((n) => bg[n] > 0).map((n) => [n, bg[n], 5]), removable: true, addOptions: BACKGROUNDS, allowCustom: true, addLabel: "Add background", customPrompt: "Name of the background:" },
+            { title: "Virtues", items: toItems(virt, vNames, 5) },
+          ],
+        },
+        {
+          title: "Merits & Flaws",
+          columns: [
+            { title: "Merits", list: mf.merits.map(F.mfLabel), listOptions: F.groupByCost(MF.merits, ""), allowCustom: true, addLabel: "Add Merit", customPrompt: "Merit name and cost, e.g. Eidetic Memory (2 pts):" },
+            { title: "Flaws", list: mf.flaws.map(F.mfLabel), listOptions: F.groupByCost(MF.flaws, ""), allowCustom: true, addLabel: "Add Flaw", customPrompt: "Flaw name and value, e.g. Short Fuse (2 pts):" },
+          ],
+        },
+        {
+          title: "Humanity / Path, Willpower & Blood Pool",
+          columns: [
+            { title: "Humanity / Path", items: [["Rating", adv["Humanity / Path"], 10]] },
+            { title: "Willpower", items: [["Permanent", adv.Willpower, 10]], boxes: 10 },
+            { title: "Blood Pool", boxes: 10, text: t.kind === "revenant" ? `Starts with ${blood} (rolled); makes 1 a day` : `Starts with ${blood} (rolled${t.kind === "independent" ? ", halved" : ""})` },
+          ],
+        },
+      ],
+      table: null,
+      panel: { title: "Ghoul & Blood", lines: [] },
+      health: F.HEALTH,
+      extras: [],
+      freebies: { total: freebieText, spent: spent.map((x) => `${x.name} +${x.n} (${F.pts(x.cost)})`) },
+      notes,
+      sources: [...new Set([...mf.merits, ...mf.flaws].map((x) => x[2]))].map((b) => `${b} = ${BOOKS[b]}`),
+      choices: { type, clan, gender },
+      choiceFields: { type: "Ghoul type", clan: "Domitor's clan", gender: "Gender" },
+      build: {
+        rank: 1, avoid, noBg: vassal ? [] : ["Domitor"], bgStart: {}, bgFree: 5, freeAbil: {}, keepGifts: [], giftHint: "", ownSources: [],
+        costs: COSTS,
+        attrPools: [6, 4, 3],
+        abilPools: [11, 7, 4],
+        advKinds: ["Humanity / Path", "Willpower"],
+        choiceAdv: [], // these come from the Virtues
+        pools: [
+          {
+            title: "Disciplines", column: "Disciplines", kind: "Discipline", size: 1, start: { Potence: 1 }, startAll: 0, fillCap: 1, max: limit, allowed: t.allowed,
+            hint: vassal
+              ? `Potence 1 is free; add one dot in a Discipline your domitor knows${t.allowed ? ` (${t.allowed.filter((d) => d !== "Potence").join(", ")})` : ""}.`
+              : t.kind === "revenant"
+                ? `Potence 1 is free; add one dot in a ${t.family} family Discipline (${t.pick.join(", ")}).`
+                : "Potence 1 is free; add one dot in any Discipline (the Storyteller may ask for Celerity or Fortitude).",
+          },
+          { title: "Virtues", column: "Virtues", kind: "Virtue", size: t.path ? 5 : 7, startAll: 1, fillCap: 5, hint: t.path ? "Each Virtue starts at 1. Path = Callousness + Instincts (5 at most); Willpower = Morale." : "Each Virtue starts at 1. Humanity = Conscience + Self-Control; Willpower = Courage." },
+        ],
+        attrStart: {},
+        attrMax: {},
+        clanDisciplines: t.own,
+        caitiff: false,
+        xpAttr: 5,
+        xpDisc: { new: 20, own: 15, other: 25 },
+        costText: COST_TEXT,
+        xpText: XP_TEXT,
+      },
+    };
+    recompute(c);
+    return c;
+  }
+
+  // Keep the Virtues, Path, Discipline limit and the notes in step with the sheet.
+  function recompute(c) {
+    const cols = c.sections.flatMap((s) => s.columns);
+    const col = (title) => cols.find((x) => x.title === title);
+    const type = (c.choices && c.choices.type) || c.header.find((h) => h[0] === "Ghoul type")[1];
+    const clan = (c.choices && c.choices.clan) || "—";
+    const t = typeInfo(type, clan);
+    const hdr = (label) => c.header.find((h) => h[0] === label);
+
+    // Virtues: Conscience/Self-Control/Courage, or Callousness/Instincts/Morale on a Path.
+    const want = t.path ? PATH_VIRTUES : HUMANE;
+    const other = t.path ? HUMANE : PATH_VIRTUES;
+    const vc = col("Virtues");
+    const get = (n) => (vc.items.find((x) => x[0] === n) || [0, 0])[1];
+    if (!(vc.items.length === 3 && want.every((n, i) => vc.items[i][0] === n))) vc.items = want.map((n, i) => [n, Math.max(1, get(n), get(other[i])), 5]);
+
+    const moral = hdr("Morality");
+    if (t.path) {
+      moral[2] = PATHS;
+      if (!moral[1] || moral[1] === "Humanity") moral[1] = Object.keys(FAMILIES[t.family].paths)[0];
+    } else {
+      moral[2] = ["Humanity"];
+      if (PATHS.includes(moral[1]) || !moral[1]) moral[1] = "Humanity";
+    }
+
+    if (c.stage === "build") {
+      const v = Object.fromEntries(vc.items.map((x) => [x[0], x[1]]));
+      const base = { "Humanity / Path": Math.min(t.path ? 5 : 10, (v[want[0]] || 0) + (v[want[1]] || 0)), Willpower: v[want[2]] || 0 };
+      for (const kind of ["Humanity / Path", "Willpower"]) {
+        const it = col(kind).items[0];
+        const old = c.build.adv[kind] ?? base[kind];
+        it[1] = Math.max(0, Math.min(10, it[1] - old + base[kind]));
+        c.build.adv[kind] = base[kind];
+      }
+    }
+
+    // Discipline limit from the domitor's generation (Domitor Background).
+    const domDots = Math.min(5, (col("Backgrounds").items.find((x) => x[0] === "Domitor") || [0, 0])[1]);
+    const [domGen, limit, optLimit] = DOMITOR[t.kind === "vassal" ? domDots : 0];
+    if (c.build && c.build.pools) c.build.pools[0].max = limit;
+
+    const lines = [];
+    if (t.kind === "vassal") {
+      const k = V.CLANS[clan];
+      lines.push(["Vassal", "Blood Bound to a domitor the Storyteller creates. The Domitor Background makes the master kinder and tells you their generation."]);
+      lines.push(["Domitor's clan Disciplines", k && k.disc.length ? `${k.disc.join(", ")} (cheaper with experience)` : "none (Caitiff): no cost break"]);
+      lines.push(["Domitor's generation", domDots ? `${domGen} (Domitor ${domDots})` : "not set: buy the Domitor Background to fix it"]);
+      if (clan === "Tremere") lines.push(["Thaumaturgy", "only Tremere vassals can learn it; a new path costs 20 XP"]);
+    } else if (t.kind === "independent") {
+      lines.push(["Independent", "No master and no Blood Bond, but no steady supply either: the starting blood roll is halved, and vitae has to be won, bought or stolen."]);
+      lines.push(["Cheaper with experience", "Potence, Celerity, Fortitude"]);
+    } else {
+      const f = FAMILIES[t.family];
+      lines.push(["Revenant", "Born a ghoul into a Sabbat family. Makes its own weak vitae (1 point a day), which can't Bond or Embrace. The blood pool grows by 1 per century of age."]);
+      lines.push(["Family Disciplines", `${f.disc.join(", ")} (cheaper with experience)`]);
+      lines.push(["Family weakness (summary)", f.weakness]);
+      lines.push(["Family style", f.hint]);
+      lines.push(["Path", "a Path of Enlightenment can't start above 5"]);
+    }
+    lines.push(["Discipline levels", `ghouls usually can't go past Level ${limit}${t.kind === "vassal" && optLimit > limit ? ` (Level ${optLimit} if the Storyteller uses the optional rule)` : ""}; stronger blood from an older vampire raises the limit`]);
+    if (t.kind !== "revenant") lines.push(["Blood", "10 at most; must drink vampire blood at least once a month or lose its powers"]);
+    c.panel.lines = lines;
+  }
+
+  WOD.registerGame({
+    id: "ghoul",
+    label: "Ghouls (Vampire)",
+    options: [
+      { id: "type", label: "Ghoul type", choices: TYPES },
+      { id: "clan", label: "Domitor's clan", choices: CLAN_NAMES, choicesFor: (ch) => (ch.type === "Vassal" ? CLAN_NAMES : ["—"]) },
+      { id: "gender", label: "Gender", choices: ["Female", "Male"] },
+      { id: "freebies", label: "Freebie points", type: "number", min: 0, max: 500, default: 21 },
+      { id: "meritsFlaws", label: "Merits & Flaws", choices: ["Random", "No"], default: "Random", random: false },
+    ],
+    generate,
+    recompute,
+  });
+})();
+
+</script>
+  <script>
+/*
+  World of Darkness: Sorcerer (hedge magicians).
+
+  Where the data comes from: World of Darkness: Sorcerer (WoDS), read with OCR and
+  checked against the page images for the creation outline, costs, Merits and Flaws.
+  - Creation (p. 74): Attributes 6/4/3, Abilities 11/7/4, Backgrounds 5,
+    magical Paths 5, Rituals 3, Willpower 5, 21 freebies, Flaws up to 7 (p. 66).
+  - One Path, the primary, must be higher than all the others (p. 84).
+  - Ability list: the book's own character sheet (templates, Chapter Five).
+  - Societies and their Preferred Paths: Chapter Two.
+  - Archetypes, Backgrounds, Merits and Flaws: Chapter Three and the p. 74–75 summary.
+  - Rituals: 3 points each, no higher than the Path's level; Ephemera's list (p. 101)
+    and the counterspells (p. 86). Other Paths' Rituals are typed in by the player.
+  - Freebie costs (p. 74): Attribute 5, Ability 2, Background 1, Willpower 2,
+    Path 7, Ritual 3. The printed table lists Backgrounds twice (2 and 1); 1 is used.
+  - Experience (p. 74): new Ability 3, Knowledge × 1, Talent/Skill × 2, Attribute × 4,
+    Willpower × 1, Path × 7, new Path 7, Ritual 3.
+*/
+(function () {
+  const R = WOD.random;
+  const F = WOD.fera;
+
+  const ABILITIES = {
+    Talents: ["Alertness", "Athletics", "Awareness", "Brawl", "Dodge", "Expression", "Instruction", "Intuition", "Intimidation", "Streetwise", "Subterfuge"],
+    Skills: ["Animal Ken", "Drive", "Etiquette", "Firearms", "Leadership", "Meditation", "Melee", "Research", "Stealth", "Survival", "Technology"],
+    Knowledges: ["Computer", "Cosmology", "Culture", "Enigmas", "Investigation", "Law", "Linguistics", "Lore", "Medicine", "Occult", "Science"],
+  };
+  const BACKGROUNDS = ["Allies", "Arcane", "Contacts", "Familiar", "Influence", "Library", "Mentor", "Relic", "Resources", "Sanctuary", "Status"];
+  const ARCHETYPES = [...F.ARCHETYPES, "Crackerjack", "Renunciate", "Sage", "Sensualist", "Supplicant", "Theorist"].sort();
+
+  const SBW_M = "Summoning, Binding and Warding (Material)";
+  const SBW_D = "Summoning, Binding and Warding (Daimonic)";
+  const PATHS = ["Alchemy", "Conjuration", "Conveyance", "Cursing", "Divination", "Enchantment", "Ephemera", "Fascination", "Healing", "Hellfire", "Herbalism/Brewing", "Shadows", "Shapeshifting", SBW_M, SBW_D, "Weathercraft"];
+  const pathMax = (p) => (p.startsWith("Summoning") ? 5 : 6); // Summoning has five levels, the rest six
+
+  // Preferred Paths and typical concepts (Chapter Two). weight = how often random picks it.
+  const SOCIETIES = {
+    "Ancient Order of the Aeon Rite": { w: 3, paths: ["Enchantment", "Ephemera", SBW_D], concepts: ["Antiquarian", "Linguist", "Occult scholar", "Professor", "Dilettante", "Social worker"], attr: "Mental" },
+    Balamob: { w: 3, paths: ["Divination", "Ephemera", "Herbalism/Brewing", "Shapeshifting"], concepts: ["Environmentalist", "Activist", "Smuggler", "Farmer", "Anthropologist", "Village wise woman", "Revolutionary"], attr: "Physical" },
+    "Nephite Priesthood": { w: 2, paths: ["Divination", "Enchantment", "Healing", "Hellfire", SBW_D, "Weathercraft"], concepts: ["Evangelist", "Survivalist", "Missionary", "Archeologist", "Separatist", "Drifter"], menOnly: true },
+    "Thal'hun": { w: 3, paths: ["Conjuration", "Healing", "Hellfire", SBW_M, SBW_D, "Weathercraft"], concepts: ["Sound engineer", "Linguist", "Physicist", "New Ager", "Astronomer", "Inventor", "Idealist"], attr: "Mental" },
+    Uzoma: { w: 3, paths: ["Divination", "Ephemera", "Fascination", "Healing", "Herbalism/Brewing", "Weathercraft"], concepts: ["Tribal healer", "Human rights activist", "Militant", "Farmer", "Anthropologist", "Teacher", "Soldier"], attr: "Social" },
+    "Asatru Futhark": { w: 1, paths: ["Divination", "Enchantment", "Hellfire", "Shadows"] },
+    "Dozen Priests of the Pythian Order": { w: 1, paths: ["Divination", "Fascination", SBW_D] },
+    Fenian: { w: 1, paths: ["Fascination", "Shapeshifting", "Weathercraft"], note: "Fenian must have an affinity for Shapeshifting." },
+    "Mogen Ha Chav": { w: 1, paths: ["Divination", "Healing", SBW_M, SBW_D, "Weathercraft"] },
+    "Seven Thunders": { w: 1, paths: ["Healing", "Hellfire"], note: "The Seven Thunders also wield True Faith." },
+    "Dreamers of the Silver Portal": { w: 1, paths: ["Conveyance", "Ephemera", "Fascination", "Healing"] },
+    "None (solitary)": { w: 4, paths: PATHS },
+    // The owner's own addition (not in the book): no society, taught one-on-one by a mentor.
+    Vagabond: { w: 3, paths: PATHS, mentor: true, note: "Vagabond (house addition, not from the book): never joined a society; learned the Paths from a mentor, so any Paths and Rituals are open. Takes at least 1 dot of the Mentor Background." },
+  };
+  const SOCIETY_NAMES = Object.keys(SOCIETIES);
+  // Concept list from the p. 75 summary, for anyone without a society list.
+  const CONCEPTS = ["Cop", "Detective", "Professor", "Dancer", "Painter", "Busker", "Conspiracy theorist", "Fake psychic", "Eccentric millionaire", "Cultist", "Monk", "Priest", "Recluse", "Antiquarian", "Mystery seeker", "Neo-pagan", "Martial artist", "Ancestral witch", "Parapsychologist", "Drifter", "Street poet", "Metaphysician", "Goth", "Hippie", "Teacher", "Lorekeeper", "Spiritualist", "Shaman", "Mad genius"];
+
+  // Rituals: "Name (Path Level)". Counterspells work with any Path.
+  const COUNTERS = ["Normal", "Unweaving", "Warding"].flatMap((k) => [`Counterspell vs. magic: ${k}`, `Counterspell vs. spirit powers: ${k}`]);
+  const EPHEMERA = { 1: ["Call Ghost", "Ward", "Forbiddence"], 2: ["See Ghost", "Call Naturae", "See Naturae", "Seal", "Banishment"], 3: ["Gossip", "Dolor"], 4: ["Grasp", "Command", "Deny the Veil (Shadowlands)", "Deny the Veil (Penumbra)"], 5: ["Distant Call"] };
+  const ritualLabel = (name, path, lvl) => `${name} (${path} ${lvl})`;
+  const RITUAL_OPTIONS = [
+    { group: "Counterspells (any Path)", options: COUNTERS },
+    { group: "Ephemera", options: Object.entries(EPHEMERA).flatMap(([l, ns]) => ns.map((n) => ritualLabel(n, "Ephemera", l))) },
+  ];
+  const ritualNeed = (label) => {
+    const m = String(label).match(/\(([^()]+(?:\([^()]*\))?) (\d)\)$/);
+    return m ? { path: m[1], level: Number(m[2]) } : null;
+  };
+
+  const BOOKS = { WoDS: "World of Darkness: Sorcerer" };
+  const MF = {
+    merits: [
+      ["Light Sleeper", 1, "WoDS"], ["Loyalty", 1, "WoDS"], ["Soothing Voice", 1, "WoDS"],
+      ["Burning Aura", 2, "WoDS"], ["Hideaway", 2, "WoDS"],
+      ["Clear Sighted", 3, "WoDS"], ["Faerie Companion", 3, "WoDS"], ["Lucky", 3, "WoDS"], ["Nightsight", 3, "WoDS"], ["“Special Friend”", 3, "WoDS"], ["Unbondable", 3, "WoDS"],
+      ["Fae Blood", 4, "WoDS"], ["Iron Will", 4, "WoDS"], ["Precognition", 4, "WoDS"], ["Prophetic Ability", 4, "WoDS"], ["Shapechanger Kin", 4, "WoDS"],
+      ["“Immortal”", 5, "WoDS"], ["“Immortal” (can rise from death)", 7, "WoDS"], ["Ghoul", 5, "WoDS"], ["Path Natural", 5, "WoDS"], ["Spirit Guide", 5, "WoDS"], ["Totem", 5, "WoDS"],
+    ],
+    flaws: [
+      ["Compulsive Speech", "1-2", "WoDS"], ["Echoes", "1-5", "WoDS"], ["Rival", "1-5", "WoDS"], ["Supernatural Enemy", "1-5", "WoDS"],
+      ["Hero Worship", 1, "WoDS"], ["Isolated Upbringing", 1, "WoDS"], ["Offensive to Animals", 1, "WoDS"],
+      ["Otherworldly Taint", 2, "WoDS"], ["Aging", 3, "WoDS"],
+      ["Gesa (unlikely to be broken)", 3, "WoDS"], ["Gesa (likely to be broken)", 5, "WoDS"], ["Gesa (easily broken)", 7, "WoDS"],
+      ["Bound", 5, "WoDS"], ["Path Inept", 5, "WoDS"],
+    ],
+  };
+  // Left to the player and Storyteller rather than rolled at random.
+  const NOT_RANDOM = ["Aging", "Ghoul", "“Immortal”", "“Immortal” (can rise from death)", "Path Natural", "Path Inept", "Unbondable", "Totem"];
+
+  const NAMES = {
+    female: ["Ada", "Brigid", "Celia", "Daphne", "Esme", "Freya", "Hazel", "Iris", "Juniper", "Lilith", "Maeve", "Nell", "Ophelia", "Rowan", "Sybil", "Tamsin", "Willa", "Zora"],
+    male: ["Ambrose", "Basil", "Cyrus", "Desmond", "Edgar", "Gareth", "Ignatius", "Jasper", "Lucian", "Malachi", "Neville", "Osric", "Percival", "Quentin", "Rupert", "Simon", "Thaddeus", "Wendell"],
+    last: ["Ashby", "Blackthorn", "Crowley", "Dee", "Elwood", "Fairweather", "Graves", "Hollis", "Kelley", "Lark", "Moorcock", "Nightingale", "Okafor", "Pennington", "Quill", "Ravenscroft", "Stroud", "Tolliver", "Vane", "Wyndham"],
+  };
+  const MOTIVATIONS = ["Knowledge for its own sake", "Power over a hostile world", "Faith in a higher calling", "Revenge", "Protecting family", "Curiosity after a strange experience", "A family tradition", "Escaping an ordinary life", "Healing others", "Fear of what's out there"];
+
+  const COSTS = { Attribute: 5, Ability: 2, Background: 1, Willpower: 2, Path: 7 };
+  const RITUAL_COST = 3;
+  const COST_TEXT = "Costs: Attribute 5 · Ability 2 · Background 1 · Willpower 2 · Path 7 · Ritual 3 · Merits cost their points · Flaws give up to 7.";
+  const XP_TEXT = "Attribute = current × 4, Talent or Skill = current × 2, Knowledge = current × 1, new Ability = 3, Willpower = current, Path = current × 7, new Path = 7, new Ritual = 3, Background = current × 3 (new: 3; not on the book's chart). Path Natural: ¾ of the cost (rounded down) for that Path; Path Inept: 1¼ (rounded up) — work these out by hand.";
+
+  // Five Path dots, one Path (the primary) strictly highest.
+  const SPLITS = { "5": 1, "4,1": 3, "3,2": 3, "3,1,1": 3, "2,1,1,1": 1 };
+
+  function generate(opts) {
+    const freebieTotal = Number.isFinite(opts.freebies) ? opts.freebies : 21;
+    const society = SOCIETIES[opts.society] ? opts.society : R.weighted(Object.fromEntries(SOCIETY_NAMES.map((n) => [n, SOCIETIES[n].w])));
+    const soc = SOCIETIES[society];
+    const gender = soc.menOnly ? "Male" : F.pickGender(opts);
+    const notes = [];
+    if (soc.menOnly && opts.gender === "Female") notes.push("The Nephite Priesthood admits only men, so this character is male.");
+
+    // Attributes 6/4/3 (societies lean toward one category), Abilities 11/7/4.
+    let attrs, attrPriority;
+    for (let i = 0; i < 6; i++) {
+      ({ attrs, priority: attrPriority } = F.attributes([6, 4, 3]));
+      if (!soc.attr || attrPriority[soc.attr] === "Primary" || R.chance(0.3)) break;
+    }
+    const { abil, priority: abilPriority } = F.abilities([], ABILITIES, [11, 7, 4]);
+    // Cosmology can't go above 2 without a mage or Garou teacher: move the extra dot (keeps 11/7/4).
+    while (abil.Cosmology > 2) {
+      const to = R.pick(ABILITIES.Knowledges.filter((n) => n !== "Cosmology" && abil[n] < 3));
+      if (!to) break;
+      abil.Cosmology--;
+      abil[to]++;
+    }
+    if (abil.Occult === 0) { const from = R.pick(ABILITIES.Knowledges.filter((n) => abil[n] > 0 && n !== "Occult")); if (from) { abil[from]--; abil.Occult = 1; } }
+    const { bg } = F.backgrounds(BACKGROUNDS, [], soc.mentor ? { Mentor: R.int(1, 2) } : {});
+
+    // Paths: 5 dots, the primary strictly highest, mostly from the society's Preferred Paths.
+    const split = R.weighted(SPLITS).split(",").map(Number);
+    const chosen = [];
+    for (const n of split) {
+      const pool = (R.chance(0.85) ? soc.paths : PATHS).filter((p) => !chosen.includes(p));
+      chosen.push(R.pick(pool.length ? pool : PATHS.filter((p) => !chosen.includes(p))));
+    }
+    const paths = Object.fromEntries(chosen.map((p, i) => [p, split[i]]));
+    for (const p of soc.paths) if (!(p in paths) && Object.keys(paths).length < 4) paths[p] = 0;
+
+    const adv = { Willpower: 5 };
+    const mf = F.meritsFlaws(MF, freebieTotal, (x) => !NOT_RANDOM.includes(x[0]), opts.meritsFlaws !== "No" && freebieTotal > 0);
+
+    // Rituals: 3, usually a counterspell or two plus something for the Paths known.
+    const rituals = [];
+    const ritualOk = () => RITUAL_OPTIONS.flatMap((g) => g.options).filter((o) => {
+      if (rituals.includes(o)) return false;
+      const need = ritualNeed(o);
+      return !need || (paths[need.path] || 0) >= need.level;
+    });
+    const takeRitual = () => { const o = R.pick(ritualOk()); if (o) rituals.push(o); return !!o; };
+    for (let i = 0; i < 3; i++) takeRitual();
+
+    // Freebies.
+    const spent = [];
+    let left = mf.freebies;
+    const top = () => Math.max(...Object.values(paths));
+    const primary = () => Object.keys(paths).find((p) => paths[p] === top());
+    const canBuy = {
+      Attribute: () => Object.keys(attrs).filter((n) => attrs[n] < 5),
+      Ability: () => Object.keys(abil).filter((n) => abil[n] < 5 && !(n === "Cosmology" && abil[n] >= 2)),
+      Background: () => BACKGROUNDS.filter((n) => bg[n] < 5),
+      Willpower: () => (adv.Willpower < 10 ? ["Willpower"] : []),
+      // The primary can rise (to 5); any other only while it stays below the primary.
+      Path: () => Object.keys(paths).filter((p) => (p === primary() ? paths[p] < Math.min(5, pathMax(p)) : paths[p] + 1 < top())),
+      Ritual: () => ritualOk().slice(0, 1),
+    };
+    const costOf = (kind) => (kind === "Ritual" ? RITUAL_COST : COSTS[kind]);
+    const weights = { Ability: 4, Background: 3, Attribute: 2, Willpower: 1, Path: 2, Ritual: 1 };
+    while (left > 0) {
+      const w = {};
+      for (const [kind, x] of Object.entries(weights)) if (costOf(kind) <= left && canBuy[kind]().length) w[kind] = x;
+      if (!Object.keys(w).length) break;
+      const kind = R.weighted(w);
+      let name;
+      if (kind === "Ritual") { takeRitual(); name = "Extra Ritual"; }
+      else {
+        name = R.pick(canBuy[kind]());
+        if (kind === "Attribute") attrs[name]++;
+        else if (kind === "Ability") abil[name]++;
+        else if (kind === "Background") bg[name]++;
+        else if (kind === "Path") paths[name]++;
+        else adv[kind]++;
+      }
+      left -= costOf(kind);
+      const row = spent.find((x) => x.name === name);
+      if (row) { row.n++; row.cost += costOf(kind); } else spent.push({ name, n: 1, cost: costOf(kind) });
+    }
+    if (left > 0) notes.push(`${F.pts(left)} of freebie points left over: everything that could be raised is already at maximum.`);
+
+    const name = `${F.firstName(NAMES, gender)} ${R.pick(NAMES.last)}`;
+    const toItems = (obj, keys, max) => keys.map((n) => [n, obj[n], max]);
+    const flawPts = mf.flaws.map((f) => f[1]).reduce((a, b) => a + b, 0);
+    const meritPts = mf.merits.map((m) => m[1]).reduce((a, b) => a + b, 0);
+    let freebieText = String(freebieTotal);
+    if (flawPts) freebieText += ` + ${F.pts(flawPts)} from Flaws`;
+    if (meritPts) freebieText += ` − ${F.pts(meritPts)} on Merits`;
+    const pathOrder = Object.keys(paths).sort((a, b) => paths[b] - paths[a] || a.localeCompare(b));
+
+    const c = {
+      game: "World of Darkness: Sorcerer",
+      name,
+      header: [
+        ["Name", name], ["Player", ""], ["Chronicle", ""],
+        ["Nature", R.pick(ARCHETYPES), ARCHETYPES], ["Demeanor", R.pick(ARCHETYPES), ARCHETYPES], ["Concept", R.pick(soc.concepts || CONCEPTS)],
+        ["Society", society], ["Gender", gender], ["Motivation", R.pick(MOTIVATIONS)],
+        ["Primary Path", ""], ["Magic style", ""], ["Mentor", ""],
+      ],
+      sections: [
+        { title: "Attributes", columns: Object.keys(F.ATTRIBUTES).map((cat) => ({ title: `${cat} (${attrPriority[cat]})`, items: toItems(attrs, F.ATTRIBUTES[cat], 5) })) },
+        {
+          title: "Abilities",
+          columns: Object.keys(ABILITIES).map((cat) => ({
+            title: `${cat} (${abilPriority[cat]})`,
+            items: toItems(abil, ABILITIES[cat], 5),
+            allowCustom: true,
+            addLabel: `Add ${cat.replace(/s$/, "").toLowerCase()}`,
+            customPrompt: cat === "Knowledges" ? "Name of the new knowledge (e.g. Hearth Wisdom, Mythology, Metaphysics: Alchemy, Lore: Vampires):" : `Name of the new ${cat.replace(/s$/, "").toLowerCase()} (e.g. ${cat === "Talents" ? "Dreamcraft, Fortune-Telling" : "Herbalism"}):`,
+          })),
+        },
+        {
+          title: "Advantages",
+          columns: [
+            { title: "Paths", items: pathOrder.map((p) => [p, paths[p], pathMax(p)]), removable: true, addOptions: PATHS, addMax: 6, addLabel: "Add Path" },
+            { title: "Backgrounds", items: BACKGROUNDS.filter((n) => bg[n] > 0).map((n) => [n, bg[n], 5]), removable: true, addOptions: BACKGROUNDS, allowCustom: true, addLabel: "Add background", customPrompt: "Name of the background:" },
+            { title: "Rituals", list: rituals, listOptions: RITUAL_OPTIONS, allowCustom: true, addLabel: "Add Ritual", customPrompt: "Ritual name, then its Path and level in brackets, e.g. Summon Raven (Summoning, Binding and Warding (Material) 1):" },
+          ],
+        },
+        {
+          title: "Merits & Flaws",
+          columns: [
+            { title: "Merits", list: mf.merits.map(F.mfLabel), listOptions: F.groupByCost(MF.merits, ""), allowCustom: true, addLabel: "Add Merit", customPrompt: "Merit name and cost, e.g. Eidetic Memory (2 pts):" },
+            { title: "Flaws", list: mf.flaws.map(F.mfLabel), listOptions: F.groupByCost(MF.flaws, ""), allowCustom: true, addLabel: "Add Flaw", customPrompt: "Flaw name and value, e.g. Nightmares (1 pt):" },
+          ],
+        },
+        {
+          title: "Willpower & Spellcasting",
+          columns: [
+            { title: "Willpower", items: [["Permanent", adv.Willpower, 10]], boxes: 10 },
+            { title: "Casting", text: "Roll usually Intelligence + Occult; difficulty = level + 4. About one turn per level. A failed casting can be retried at +1 difficulty." },
+            { title: "Counterspells", text: "Normal: Wits + Occult (diff. 8). Unweaving: Intelligence + Occult (diff. 8, needs 1 dot in the caster's Path). Warding: Wits + Occult (diff. 8)." },
+          ],
+        },
+      ],
+      table: null,
+      panel: { title: "Sorcery", lines: [] },
+      health: F.HEALTH,
+      extras: [],
+      freebies: { total: freebieText, spent: spent.map((x) => `${x.name} +${x.n} (${F.pts(x.cost)})`) },
+      notes,
+      sources: [...new Set([...mf.merits, ...mf.flaws].map((x) => x[2]))].map((b) => `${b} = ${BOOKS[b]}`),
+      choices: { society, gender },
+      choiceFields: { society: "Society", gender: "Gender" },
+      build: {
+        rank: 1, avoid: [], noBg: [], bgStart: {}, bgFree: 5, freeAbil: {}, keepGifts: [], giftHint: "", ownSources: [],
+        costs: COSTS,
+        attrPools: [6, 4, 3],
+        abilPools: [11, 7, 4],
+        advKinds: ["Willpower"],
+        choiceAdv: [],
+        archetypes: ARCHETYPES,
+        pools: [
+          { title: "Paths", column: "Paths", kind: "Path", size: 5, startAll: 0, fillCap: 3, max: 5, hint: `Five dots. One Path, the primary, must be higher than every other. ${society === "None (solitary)" || soc.mentor ? "Any Paths." : `${society} prefers: ${soc.paths.join(", ")}.`}` },
+        ],
+        listPools: [{ column: "Rituals", title: "Rituals", free: 3, cost: RITUAL_COST, xp: 3, hint: "Three free; more cost 3 freebie points each. A Ritual can't be above the level of its Path." }],
+        xpAbil: { Knowledges: 1 },
+        abilMax: { Cosmology: 2 },
+        costText: COST_TEXT,
+        xpText: XP_TEXT,
+      },
+    };
+    recompute(c);
+    return c;
+  }
+
+  // Primary Path, Ritual limits and the society notes follow the sheet.
+  function recompute(c) {
+    const cols = c.sections.flatMap((s) => s.columns);
+    const col = (title) => cols.find((x) => x.title === title);
+    const society = (c.choices && c.choices.society) || "None (solitary)";
+    const soc = SOCIETIES[society] || SOCIETIES["None (solitary)"];
+    const pathItems = col("Paths").items;
+    for (const it of pathItems) it[2] = pathMax(it[0]);
+    const rating = Object.fromEntries(pathItems.map((x) => [x[0], x[1]]));
+    const top = Math.max(0, ...pathItems.map((x) => x[1]));
+    const atTop = pathItems.filter((x) => x[1] === top && top > 0).map((x) => x[0]);
+    c.header.find((h) => h[0] === "Primary Path")[1] = atTop.length === 1 ? atTop[0] : atTop.length ? "(tie: raise one Path)" : "";
+
+    const warn = [];
+    if (atTop.length > 1) warn.push(`Only one Path can be the highest (the primary); ${atTop.join(" and ")} are tied at ${top}.`);
+    const rituals = col("Rituals");
+    for (const r of rituals.list) {
+      const need = ritualNeed(r);
+      if (need && (rating[need.path] || 0) < need.level) warn.push(`${r.split(" (")[0]} needs ${need.path} ${need.level}.`);
+    }
+    const cos = c.sections[1].columns.flatMap((x) => x.items).find((x) => x[0] === "Cosmology");
+    if (cos && cos[1] > 2) warn.push("Cosmology above 2 needs a mage or Garou teacher.");
+    if (soc.menOnly && (c.header.find((h) => h[0] === "Gender") || [])[1] === "Female") warn.push("The Nephite Priesthood admits only men.");
+    if (soc.mentor && !col("Backgrounds").items.some((x) => x[0] === "Mentor" && x[1] > 0)) warn.push("A Vagabond learned from a mentor: take at least 1 dot of Mentor.");
+    if (c.build) {
+      c.build.warnExtra = warn;
+      const lp = (c.build.listPools || [])[0];
+      if (lp) lp.fillFrom = RITUAL_OPTIONS.flatMap((g) => g.options).filter((o) => { const n = ritualNeed(o); return !n || (rating[n.path] || 0) >= n.level; });
+    }
+
+    const lines = [
+      ["Society", society === "None (solitary)" ? "none: a solitary magician can study any Path" : soc.mentor ? "Vagabond: no society; taught by a mentor, so any Path or Ritual" : `${society}. Preferred Paths: ${soc.paths.join(", ")}.`],
+    ];
+    if (soc.note) lines.push(["Note", soc.note]);
+    lines.push(["Paths", "No Path may be higher than the primary. Spells usually take Intelligence + Occult against level + 4."]);
+    lines.push(["Rituals", "3 points (or 3 XP) each, only up to the level of their Path. Summoning, Binding and Warding needs a separate Ritual for each kind of creature and each of Ward, Summon, Minor/Major Binding and Dismiss."]);
+    lines.push(["Hedge wizards", "can't soak aggravated damage, but are immune to the Delirium and don't count as Sleepers."]);
+    c.panel.lines = lines;
+  }
+
+  // After "Fill the rest randomly": if Paths tie for highest, move a dot so one is primary.
+  function afterFill(c) {
+    const cols = c.sections.flatMap((s) => s.columns);
+    // A Vagabond needs a Mentor: move one Background dot there if the fill skipped it.
+    const soc = SOCIETIES[(c.choices || {}).society] || {};
+    const bgs = cols.find((x) => x.title === "Backgrounds").items;
+    if (soc.mentor && !bgs.some((x) => x[0] === "Mentor" && x[1] > 0)) {
+      const from = R.pick(bgs.filter((x) => x[1] > 0));
+      if (from) {
+        from[1]--;
+        const m = bgs.find((x) => x[0] === "Mentor");
+        if (m) m[1] = 1; else bgs.push(["Mentor", 1, 5]);
+      }
+    }
+    const items = cols.find((x) => x.title === "Paths").items;
+    for (let guard = 0; guard < 10; guard++) {
+      const top = Math.max(0, ...items.map((x) => x[1]));
+      const tied = items.filter((x) => x[1] === top && top > 0);
+      if (tied.length < 2) return;
+      const [up, down] = R.shuffle(tied);
+      if (up[1] >= up[2]) return;
+      up[1]++;
+      down[1]--;
+    }
+  }
+
+  WOD.registerGame({
+    id: "sorcerer",
+    label: "Sorcerer (hedge magic)",
+    options: [
+      { id: "society", label: "Society", choices: SOCIETY_NAMES },
+      { id: "gender", label: "Gender", choices: ["Female", "Male"] },
+      { id: "freebies", label: "Freebie points", type: "number", min: 0, max: 500, default: 21 },
+      { id: "meritsFlaws", label: "Merits & Flaws", choices: ["Random", "No"], default: "Random", random: false },
+    ],
+    generate,
+    recompute,
+    afterFill,
   });
 })();
 

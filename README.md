@@ -1,6 +1,6 @@
 # World of Darkness Character Generator
 
-Character sheets for classic World of Darkness: **Vampire: the Masquerade** (Revised) and the shapeshifters: Werewolf: the Apocalypse, Bastet, Mokolé, Ajaba, Ananasi, Corax, Gurahl, Kitsune, Nagah, Nuwisha, Ratkin and Rokea.
+Character sheets for classic World of Darkness: **Vampire: the Masquerade** (Revised), **Ghouls** (vassals, independents and revenants), **Sorcerers** (hedge magicians) and the shapeshifters: Werewolf: the Apocalypse, Bastet, Mokolé, Ajaba, Ananasi, Corax, Gurahl, Kitsune, Nagah, Nuwisha, Ratkin and Rokea.
 
 **Use it online:** https://kyphur.github.io/WoD_CharSheet/
 
@@ -14,7 +14,7 @@ Character sheets for classic World of Darkness: **Vampire: the Masquerade** (Rev
    - Attributes 7/5/3
    - Abilities 13/9/5 (no higher than 3 before freebies)
    - Backgrounds 5
-   - starting Gifts (shapeshifters), or Disciplines 3 and Virtues 7 (Vampire)
+   - starting Gifts (shapeshifters), or Disciplines 3 and Virtues 7 (Vampire), or Potence 1 + one Discipline and Virtues 7 (Ghouls), or 5 Path dots and 3 Rituals (Sorcerer)
    - freebie points
 4. Use the **+ Add** boxes for Backgrounds, Gifts, Disciplines, Merits and Flaws.
 5. Click **Finish character** when everything is spent. Stuck? **Fill the rest randomly** fills in what's left.

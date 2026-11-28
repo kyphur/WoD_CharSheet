@@ -79,6 +79,7 @@ window.WOD = (function () {
       for (const col of s.columns) {
         if (col.items) for (const [n, v] of col.items) c.xpBase[traitKey(s, col, n)] = v;
         if (col.title === "Gifts") c.xpBase.gifts = col.list.slice();
+        if (col.list) c.xpBase["list|" + col.title] = col.list.slice();
       }
     }
   }
@@ -386,11 +387,12 @@ window.WOD = (function () {
       const s = character.sections[si];
       const col = s.columns[ci];
       const key = traitKey(s, col, name);
-      const cost = F.xpForChange(kind, from, to, character.xpBase[key] ?? 0, { c: character, name });
+      const cost = F.xpForChange(kind, from, to, character.xpBase[key] ?? 0, { c: character, name, col: col.title });
       if (!cost) return true;
       const left = xpTotals(character).left;
       if (cost > left && !confirm(`That costs ${cost} XP, but there are only ${left} unspent. Buy it anyway?`)) return false;
-      const label = col.title === name || ["Rage", "Gnosis", "Willpower"].includes(col.title) ? col.title : name;
+      const single = ["Rage", "Gnosis", "Willpower", ...((character.build && character.build.advKinds) || [])];
+      const label = col.title === name || single.includes(col.title) ? col.title : name;
       character.xp.log.push({ type: "spend", xp: cost, what: `${label} ${from} → ${to}${cost < 0 ? " (undone)" : ""}`, key });
       return true;
     }
@@ -416,6 +418,23 @@ window.WOD = (function () {
       return true;
     }
 
+    // Lists with a fixed experience price per pick (Sorcerer Rituals).
+    function payList(col, label, adding) {
+      if (!charging()) return true;
+      const lp = ((character.build && character.build.listPools) || []).find((p) => p.column === col.title);
+      if (!lp) return true;
+      const key = `list|${col.title}|${label}`;
+      if (adding) {
+        const left = xpTotals(character).left;
+        if (lp.xp > left && !confirm(`That costs ${lp.xp} XP, but there are only ${left} unspent. Take it anyway?`)) return false;
+        character.xp.log.push({ type: "spend", xp: lp.xp, what: `${lp.title}: ${label}`, key });
+      } else if (!(character.xpBase["list|" + col.title] || []).includes(label)) {
+        const bought = character.xp.log.filter((e) => e.key === key).reduce((s, e) => s + e.xp, 0);
+        if (bought > 0) character.xp.log.push({ type: "spend", xp: -bought, what: `${lp.title} removed: ${label}`, key });
+      }
+      return true;
+    }
+
     sheet.addEventListener("click", (e) => {
       const dot = e.target.closest("[data-dot]");
       if (dot) {
@@ -436,6 +455,7 @@ window.WOD = (function () {
           col.items.splice(ii, 1);
         } else {
           if (col.title === "Gifts" && !payGift(col, col.list[ii], false)) return;
+          if (!payList(col, col.list[ii], false)) return;
           col.list.splice(ii, 1);
         }
         changed();
@@ -455,6 +475,7 @@ window.WOD = (function () {
       const action = act.dataset.action;
       if (action === "fill") {
         WOD.fera.fillRest(character);
+        if (currentGame().afterFill) currentGame().afterFill(character); // game-specific tidy-up
         changed();
       } else if (action === "finish") {
         const r = WOD.fera.budget(character);
@@ -600,6 +621,7 @@ window.WOD = (function () {
         col.items.push([value, 1, col.addMax || 5]);
       } else {
         if (col.title === "Gifts" && !payGift(col, value, true)) { sel.value = ""; return; }
+        if (!payList(col, value, true)) { sel.value = ""; return; }
         col.list.push(value);
       }
       changed();
